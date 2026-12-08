@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="src/BeadSharp.Core/BeadSharp.Core.csproj" />
+  <Project Path="src/BeadSharp.Cli/BeadSharp.Cli.csproj" />
+  <Project Path="src/BeadSharp.Server/BeadSharp.Server.csproj" />
+  <Project Path="tests/BeadSharp.Tests/BeadSharp.Tests.csproj" />
+</Solution>

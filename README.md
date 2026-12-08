@@ -1,0 +1,270 @@
+# BeadSharp
+
+A slim, NativeAOT-compiled reimplementation of [beads](https://github.com/steveyegge/beads) (`bd`) that keeps the
+parts agents and editors actually use: dependency-aware issues, `ready`/`blocked` queries, and the `--json` output
+shapes that existing dashboards already parse.
+
+Full bilingual reference (every command, flag, JSON envelope, exit code, troubleshooting):
+[docs/GUIDE.md](docs/GUIDE.md) — 中英文完整说明。
+
+Design constraints, in order:
+
+1. **No merge machinery.** There is no Dolt layer, no three-way merge, no conflict resolution. One writer at a time
+   is assumed. History is an append-only log inside the same SQLite file.
+2. **Two backends, one contract.** The CLI runs against a local SQLite file (embedded) or against `bds-server`
+   (HTTP). The server is itself SQLite-backed; the wire protocol is a single JSON RPC endpoint.
+3. **AOT everywhere.** Both executables publish with `PublishAot`, use source-generated JSON, and talk to SQLite
+   through a small hand-written P/Invoke binding instead of a reflection-based ORM.
+4. **CLI compatibility over feature completeness.** Anything a VSCode Beads dashboard calls keeps working; exotic
+   subsystems (molecules, gates, federation, Dolt remotes) return well-formed empty answers instead of failing.
+5. **Its own state directory.** BeadSharp uses `.bdsharp/`, never bd's `.beads/`, so a repository can carry both
+   tools side by side without either touching the other's data.
+
+## Layout
+
+```
+src/BeadSharp.Core      domain model, services, SQLite store, HTTP store, RPC dispatcher
+src/BeadSharp.Cli       `bds` — the bd-compatible command line
+src/BeadSharp.Server    `bds-server` — Minimal API hosting the RPC endpoint
+tests/BeadSharp.Tests   xunit coverage for lifecycle, dependencies, JSON contract, RPC
+docs/GUIDE.md           bilingual reference: every command, flag, envelope, exit code
+```
+
+## Build
+
+```bash
+dotnet build BeadSharp.slnx
+dotnet test tests/BeadSharp.Tests
+```
+
+Release (NativeAOT):
+
+```bash
+# Requires MSVC + a Windows SDK (advapi32.lib, ucrt). Point LIB at both when the SDK
+# is installed outside the default location, otherwise link.exe cannot find the libs.
+export LIB="E:/program/vs/VC/Tools/MSVC/14.52.37025/lib/x64;E:/Windows Kits/10/Lib/10.0.26100.0/ucrt/x64;E:/Windows Kits/10/Lib/10.0.26100.0/um/x64"
+
+dotnet publish src/BeadSharp.Cli/BeadSharp.Cli.csproj -c Release -r win-x64 -o dist/cli
+dotnet publish src/BeadSharp.Server/BeadSharp.Server.csproj -c Release -r win-x64 -o dist/server
+```
+
+Output is `bds.exe` (~6 MB) plus `e_sqlite3.dll`, and `bds-server.exe` (~9 MB) plus the same native
+library.
+
+## Quick start
+
+```bash
+bds init                     # creates .bdsharp/ (metadata.json, config.yaml, bdsharp.db, issues.jsonl)
+bds create "Fix login flow" -t bug -p 1 -d "session cookie is dropped"
+bds create "Epic: auth rework" -t epic
+bds create "Child task" --parent bd-1a2b3c
+bds ready                    # open, unblocked, not deferred — highest priority first
+bds dep add bd-2b3c4d bd-1a2b3c   # "blocked" depends on "blocker"
+bds blocked
+bds update bd-2b3c4d --claim     # assignee = actor, status = in_progress
+bds close bd-1a2b3c --reason "shipped"
+bds sync --flush-only        # write .bdsharp/issues.jsonl
+```
+
+Global flags mirror `bd`: `--json`, `--db <path>`, `-C/--directory`, `--actor`, `--readonly`, `-q`, `-v`.
+
+## Command coverage
+
+| Area | Commands |
+| --- | --- |
+| Issues | `init`, `create`/`new`, `q`, `update`, `close`, `reopen`, `delete`, `defer`, `undefer`, `claim`, `unclaim` |
+| Queries | `list`, `show`, `ready`, `blocked`, `search`, `children`, `count`, `status`/`stats`, `history`, `stale`, `orphans`, `lint` |
+| Graph | `dep add|remove|list|tree|cycles|relate|unrelate`, `graph` (text/DOT/HTML) |
+| Metadata | `comment`, `comments [add]`, `note`, `label add|remove|list|list-all|propagate`, `tag` |
+| Data | `export`, `import`, `sync [--flush-only|--status]`, `events tail|export`, `sql`, `config get|set|unset|list` |
+| Identity | `context`, `where`, `info`, `schema`, `types`, `statuses`, `prime`, `doctor`, `version` |
+| Agents | `onboard`, `setup [recipe]`, `codebuddy`/`rule`, `init --agents-file/--agents-profile/--skip-agents` |
+
+Deliberately stubbed so clients degrade instead of breaking:
+
+- `gate list` → `{"gates":[]}`; `gate resolve` reports unsupported.
+- `mol list|show|progress|wisp|stale` → empty results.
+- `dolt status` → `{"mode":"embedded","server_running":false,...}`; `dolt push|pull` unsupported.
+- `sync` exports JSONL only — there is no remote Dolt to push to.
+- `serve` prints a pointer to `bds-server`.
+
+Not implemented by design: merge/sync conflicts, worktrees, federation, wisps, Jira/Linear/GitHub integrations,
+`compact`/`gc`/`prune` maintenance, progress comments on import.
+
+## Agent instructions (AGENTS.md)
+
+`bds` can generate the block agents read at session start, the same way `bd onboard` does:
+
+```bash
+bds onboard                  # print the short snippet (pointer to 'bds prime')
+bds onboard --full           # print the complete command reference
+bds onboard --json           # {"file","profile","content"}
+
+bds setup                    # write the block into AGENTS.md (default recipe)
+bds setup claude             # CLAUDE.md
+bds setup cursor             # .cursor/rules/bds.mdc
+bds setup --list             # recipes + installed state
+bds setup --print            # print template, write nothing
+bds setup -o docs/HINTS.md   # custom path
+bds setup --check            # exit 1 when the block is missing
+bds setup --remove           # strip the block
+
+bds codebuddy                # write .codebuddy/rules/bds.mdc (alias: bds rule)
+bds codebuddy --print        # print the full .mdc, write nothing
+bds codebuddy --check        # exit 1 when the rule is missing
+bds codebuddy --remove       # remove the rule
+bds codebuddy --path x.mdc   # custom file
+```
+
+`bds codebuddy` writes the CodeBuddy rule format used by the hand-written rules under
+`.codebuddy/rules/`: a YAML frontmatter header (`description`, `alwaysApply: true`, `enabled: true`,
+`updatedAt`, `provider`) followed by the managed block, so editors that read those rules pick it up
+automatically. `updatedAt` is refreshed only when the block actually changes, so re-running is a no-op;
+`--remove` deletes the file when nothing but the header is left. `bds setup codebuddy` does the same.
+
+`bds init` writes the agent block automatically, so a fresh workspace is ready for agents:
+
+```bash
+bds init                       # creates .bdsharp/ + AGENTS.md
+bds init --agents-file docs/AGENTS.md --agents-profile full
+bds init --skip-agents         # no agent file
+```
+
+The text lives between `<!-- bds-agent-instructions-v1 -->` and
+`<!-- end-bds-agent-instructions -->`. Re-running any of these commands replaces only that
+region, so hand-written content above and below survives; `--remove` deletes the file when the
+block was all it held. Recipes: `agents`, `claude`, `gemini`, `copilot`, `cursor`, `windsurf`, `aider`,
+`codebuddy`.
+`init --agents-file` is remembered in `.bdsharp/config.yaml` (`agents-file`), which is also
+readable via `bds config get agents-file`.
+
+## JSON compatibility
+
+`--json` output follows the `bd` schema so dashboards keep working:
+
+```json
+{"issues":[{"id":"bd-1a2b3c","title":"Fix login flow","status":"open","priority":1,
+  "issue_type":"bug","is_blocked":true,"labels":["backend"],
+  "dependencies":[{"issue_id":"bd-2b3c4d","depends_on_id":"bd-1a2b3c","type":"blocks"}],
+  "created_at":"2026-12-08T04:31:47.127Z","updated_at":"2026-12-08T04:31:47.127Z"}]}
+```
+
+- List commands wrap rows in `{"issues":[...]}`; `search`, `show`, `comments` return bare arrays (as `bd` does).
+- Timestamps are RFC3339 UTC with milliseconds; unset optional fields are omitted.
+- `bd schema` output is reproduced by `bds schema`.
+
+`issues.jsonl` is written by `sync --flush-only` and read by `import`; every exported line is a full issue
+including labels, dependencies and comments.
+
+## Remote mode
+
+Endpoints: `GET /health`, `GET /v1/context` (server identity, authenticated user, visible projects),
+`GET /v1/projects` (name → database path, filtered by the account), `POST /v1/rpc` (the only endpoint the CLI uses,
+`Authorization: Basic` + `X-BeadSharp-Project`).
+
+One `bds-server` can host any number of projects: each project is one `.bdsharp` directory under `--root`
+(scanned one level deep), or an explicit `--db name=path` entry. Unknown projects are created on demand unless
+`--no-create` is given.
+
+Start it with accounts:
+
+```bash
+bds-server --root D:/work --port 8787 --user alice:s3cret
+# repeat --user for more accounts; --user bob:pw:alpha,beta limits bob to those projects
+# --remove-user <name> deletes one; --users-file <path> moves users.json (default <root>/users.json)
+```
+
+Passwords are never stored in clear: they are PBKDF2-SHA256 hashed (210k iterations, per-user salt) in
+`users.json`. Clients authenticate with HTTP Basic, which is what Dolt/bd remotes use, so the familiar URL form works
+too.
+
+```bash
+# one-shot, with a project the server has never seen
+bds list --server http://alice:s3cret@127.0.0.1:8787 --project myrepo
+
+# permanent workspace settings (recommended: `init` writes all of them at once)
+bds init --server http://127.0.0.1:8787 --user alice --password s3cret --project myrepo
+
+# or after the fact
+bds config set server http://127.0.0.1:8787
+bds config set user alice
+bds config set password s3cret
+bds config set project myrepo
+```
+
+`bds init` in remote mode verifies the account and asks the server to create the project, then prints the resolved
+`server`, `project` and `user`. Credentials are written before the check, so a wrong password leaves a workspace you
+can repair with `bds config set password ...`.
+
+`server`, `api-key`, `project`, `user` and `password` are the only keys stored in `.bdsharp/config.yaml` (they must be
+readable before a connection exists); everything else lives in the database. `bds config list` masks the password as
+`***`; `bds config get password` prints it. Environment overrides: `BEADS_SERVER`, `BEADS_API_KEY`, `BEADS_PROJECT`,
+`BDSHARP_USER`/`BDSHARP_PASSWORD` (legacy `BEADS_USER`/`BEADS_PASSWORD`), `BDSHARP_DIR` (legacy `BEADS_DIR`),
+`BEADS_ACTOR`.
+
+Without any `--user` the server is open (single-user dev mode) and prints a warning; `--api-key` still works as an
+optional service token for scripts.
+
+## VSCode integration (Beads Dashboard — Kanban & Roadmap)
+
+The extension shells out to `bd` and reads only `--json` output, so point it at BeadSharp:
+
+```jsonc
+{
+  "beadsDashboard.bdPath": "D:/tools/dists/bds.exe",
+  "beadsDashboard.pollIntervalSeconds": 5
+}
+```
+
+The extension also discovers projects by looking for a `.beads` folder in each workspace folder, and BeadSharp
+keeps its state in `.bdsharp` instead. If you want the dashboard to detect the project, give it that folder name as
+an alias — a directory junction writes nothing and duplicates nothing:
+
+```powershell
+New-Item -ItemType Junction -Path .\.beads -Target .\.bdsharp
+```
+
+Commands the extension issues that BeadSharp answers: `context`, `statuses`, `types`, `stats`,
+`list --flat --all --limit N`, `list --flat --all --sort updated --limit 1`, `ready`, `blocked`, `gate list`,
+`show <id> --long`, `search <text> --status all --limit N`, `history <id> --limit N`, `config get events-journal`,
+`events tail --since <seq> --limit N`, plus the mutations `create --silent`, `update --status/--priority/--assignee
+/--due/--estimate/--claim/--append-notes/--add-label/--remove-label`, `close`, `reopen`, `defer`, `undefer`,
+`comment`, `dep add --type`, `dep remove`. `dolt status` degrades to embedded mode and `mol`/`gate` data comes back
+empty, which the extension already treats as "no molecules / no gates".
+
+## Storage
+
+One SQLite database per workspace, WAL mode, `BEGIN IMMEDIATE` for writes. Layout:
+
+```
+<project>/.bdsharp/
+    metadata.json    database + jsonl file names
+    config.yaml      connection settings (server / api-key / project)
+    bdsharp.db       issues, dependencies, labels, comments, events, history
+    issues.jsonl     export written by `sync --flush-only`
+```
+
+| Table | Purpose |
+| --- | --- |
+| `issues` | one row per bead; `is_blocked` is computed on read |
+| `dependencies` | `(issue_id, depends_on_id, type)` primary key |
+| `labels`, `comments` | normalized child tables |
+| `events` | append-only journal with monotonic `seq` (backs `events tail`) |
+| `issue_history` | JSON snapshots per mutation (backs `history`) |
+| `meta`, `config` | prefix, schema version, settings |
+
+`bd_events_seq` is exposed as a view so `events` clients that probe it via SQL find `next_seq`.
+
+BeadSharp never reads or writes a bd/Dolt `.beads` directory. Pointing `--db` at a foreign database is refused
+(read-only probe, no `meta` table) so an existing bd workspace cannot be modified by accident; move data across
+with `bd export` + `bds import`.
+
+## Tests
+
+`tests/BeadSharp.Tests` covers issue lifecycle, dependency semantics (`ready` vs `blocked`, cycles, edge-type
+filtering), JSON field names/nulls, JSONL export-import round-trips, event-journal ordering, history ordering, and
+the RPC dispatcher contract shared by the CLI and the server.
+
+```bash
+dotnet test tests/BeadSharp.Tests
+```
