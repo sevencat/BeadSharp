@@ -68,6 +68,52 @@ public static class Statuses
         Open, InProgress, Blocked, Deferred, Closed
     ];
 
+    /// <summary>
+    /// Categories exactly as bd reports them in <c>statuses --json</c>. Clients group by category
+    /// (kanban columns) and decide "is this done?" from it, so these strings are a wire contract.
+    /// </summary>
+    public static readonly Dictionary<string, string> Categories = new(StringComparer.OrdinalIgnoreCase)
+    {
+        [Open] = "active",
+        [InProgress] = "wip",
+        [Blocked] = "wip",
+        [Deferred] = "frozen",
+        [Closed] = "done",
+        [Pinned] = "frozen",
+        [Hooked] = "wip"
+    };
+
+    public static readonly Dictionary<string, string> Descriptions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        [Open] = "Available to work (default)",
+        [InProgress] = "Actively being worked on",
+        [Blocked] = "Blocked by a dependency",
+        [Deferred] = "Deliberately put on ice for later",
+        [Closed] = "Completed",
+        [Pinned] = "Persistent, stays open indefinitely",
+        [Hooked] = "Attached to an agent's hook"
+    };
+
+    public static readonly Dictionary<string, string> Icons = new(StringComparer.OrdinalIgnoreCase)
+    {
+        [Open] = "○",
+        [InProgress] = "◐",
+        [Blocked] = "●",
+        [Deferred] = "❄",
+        [Closed] = "✓",
+        [Pinned] = "📌",
+        [Hooked] = "◇"
+    };
+
+    public static string CategoryOf(string? status) =>
+        status is not null && Categories.TryGetValue(status, out var category) ? category : "active";
+
+    public static string DescriptionOf(string? status) =>
+        status is not null && Descriptions.TryGetValue(status, out var text) ? text : status ?? "";
+
+    public static string IconOf(string? status) =>
+        status is not null && Icons.TryGetValue(status, out var icon) ? icon : "○";
+
     public static string Normalize(string? status)
     {
         if (string.IsNullOrWhiteSpace(status)) return Open;
@@ -92,6 +138,23 @@ public static class IssueTypes
     [
         "bug", "feature", "task", "epic", "chore", "decision", "spike", "story", "milestone"
     ];
+
+    /// <summary>Descriptions mirrored from bd's <c>types --json</c>.</summary>
+    public static readonly Dictionary<string, string> Descriptions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["task"] = "General work item (default)",
+        ["bug"] = "Bug report or defect",
+        ["feature"] = "New feature or enhancement",
+        ["chore"] = "Maintenance or housekeeping",
+        ["epic"] = "Large body of work spanning multiple issues",
+        ["decision"] = "Architecture decision record (ADR)",
+        ["spike"] = "Timeboxed investigation to reduce uncertainty before committing to a story",
+        ["story"] = "User story describing a feature from the user's perspective",
+        ["milestone"] = "Marks completion of a set of related issues (contains no work itself)"
+    };
+
+    public static string DescriptionOf(string type) =>
+        Descriptions.TryGetValue(type, out var text) ? text : "";
 
     public static string Normalize(string? type)
     {

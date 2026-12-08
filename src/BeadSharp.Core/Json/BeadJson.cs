@@ -35,19 +35,40 @@ public sealed class VersionDto
     [JsonPropertyName("bd_compat")] public string BdCompat { get; set; } = "";
 }
 
+/// <summary>
+/// One status as bd reports it in <c>statuses --json</c>. The category is what clients group by
+/// (kanban columns, "is this done?"), so it has to be present, not inferred from the name.
+/// </summary>
+public sealed class StatusDefDto
+{
+    [JsonPropertyName("name")] public string Name { get; set; } = "";
+    [JsonPropertyName("category")] public string Category { get; set; } = "active";
+    [JsonPropertyName("description")] public string Description { get; set; } = "";
+    [JsonPropertyName("icon")] public string Icon { get; set; } = "○";
+}
+
+/// <summary>One issue type as bd reports it in <c>types --json</c>.</summary>
+public sealed class TypeDefDto
+{
+    [JsonPropertyName("name")] public string Name { get; set; } = "";
+    [JsonPropertyName("description")] public string Description { get; set; } = "";
+}
+
 public sealed class StatusesDto
 {
-    [JsonPropertyName("built_in_statuses")] public List<string> BuiltIn { get; set; } = new();
-    [JsonPropertyName("custom_statuses")] public List<string> Custom { get; set; } = new();
-    [JsonPropertyName("statuses")] public List<string> All { get; set; } = new();
+    [JsonPropertyName("schema_version")] public int SchemaVersion { get; set; } = 1;
+    [JsonPropertyName("built_in_statuses")] public List<StatusDefDto> BuiltIn { get; set; } = new();
+    [JsonPropertyName("custom_statuses")] public List<StatusDefDto> Custom { get; set; } = new();
+    [JsonPropertyName("statuses")] public List<StatusDefDto> All { get; set; } = new();
 }
 
 public sealed class TypesDto
 {
-    [JsonPropertyName("core_types")] public List<string> Core { get; set; } = new();
-    [JsonPropertyName("custom_types")] public List<string> Custom { get; set; } = new();
-    [JsonPropertyName("system_types")] public List<string> System { get; set; } = new();
-    [JsonPropertyName("types")] public List<string> All { get; set; } = new();
+    [JsonPropertyName("schema_version")] public int SchemaVersion { get; set; } = 1;
+    [JsonPropertyName("core_types")] public List<TypeDefDto> Core { get; set; } = new();
+    [JsonPropertyName("custom_types")] public List<TypeDefDto> Custom { get; set; } = new();
+    [JsonPropertyName("system_types")] public List<TypeDefDto> System { get; set; } = new();
+    [JsonPropertyName("types")] public List<TypeDefDto> All { get; set; } = new();
 }
 
 public sealed class RpcRequest
@@ -89,6 +110,10 @@ public sealed class RpcResponse
 [JsonSerializable(typeof(VersionDto))]
 [JsonSerializable(typeof(StatusesDto))]
 [JsonSerializable(typeof(TypesDto))]
+[JsonSerializable(typeof(StatusDefDto))]
+[JsonSerializable(typeof(List<StatusDefDto>))]
+[JsonSerializable(typeof(TypeDefDto))]
+[JsonSerializable(typeof(List<TypeDefDto>))]
 [JsonSerializable(typeof(ErrorDto))]
 [JsonSerializable(typeof(HistoryEntry))]
 [JsonSerializable(typeof(List<HistoryEntry>))]

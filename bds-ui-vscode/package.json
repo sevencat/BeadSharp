@@ -1,0 +1,400 @@
+{
+  "name": "bds-ui-vscode",
+  "displayName": "BDS Dashboard — Kanban & Roadmap",
+  "description": "Dashboard for the BeadSharp (bds) issue tracker: Overview, Roadmap and Kanban board, plus an Epic → Task sidebar.",
+  "version": "0.2.1",
+  "publisher": "beadsharp",
+  "license": "MIT",
+  "author": "BeadSharp",
+  "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#1F1F1F",
+    "theme": "dark"
+  },
+  "categories": [
+    "Visualization",
+    "Other"
+  ],
+  "keywords": [
+    "beadsharp",
+    "bds",
+    "kanban",
+    "issue tracker",
+    "roadmap",
+    "gantt",
+    "agent",
+    "ai",
+    "sqlite"
+  ],
+  "engines": {
+    "vscode": "^1.105.0",
+    "node": ">=22"
+  },
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "workspaceContains:.bdsharp"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "bdsDashboard",
+          "title": "BDS",
+          "icon": "media/activity-bar.svg"
+        }
+      ]
+    },
+    "views": {
+      "bdsDashboard": [
+        {
+          "id": "bdsDashboard.needsYou",
+          "name": "Needs You",
+          "icon": "media/activity-bar.svg",
+          "contextualTitle": "BDS",
+          "visibility": "visible",
+          "initialSize": 1
+        },
+        {
+          "id": "bdsDashboard.tree",
+          "name": "Epics & Milestones",
+          "icon": "media/activity-bar.svg",
+          "contextualTitle": "BDS",
+          "visibility": "visible",
+          "initialSize": 4
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "bdsDashboard.tree",
+        "contents": "No BeadSharp workspace detected here.\n\nThis folder has no `.bdsharp` directory, or the `bds` CLI is not on your PATH.\n\n[Open the BDS Dashboard](command:bdsDashboard.openDashboard)\n[Check Setup](command:bdsDashboard.showOutput)"
+      }
+    ],
+    "commands": [
+      {
+        "command": "bdsDashboard.openDashboard",
+        "title": "Open Dashboard",
+        "category": "BDS",
+        "icon": "$(dashboard)"
+      },
+      {
+        "command": "bdsDashboard.createBead",
+        "title": "Create Issue…",
+        "category": "BDS",
+        "icon": "$(add)"
+      },
+      {
+        "command": "bdsDashboard.refresh",
+        "title": "Refresh",
+        "category": "BDS",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "bdsDashboard.showOutput",
+        "title": "Show bds Output Log",
+        "category": "BDS",
+        "icon": "$(output)"
+      },
+      {
+        "command": "bdsDashboard.openBead",
+        "title": "Open Issue",
+        "category": "BDS"
+      },
+      {
+        "command": "bdsDashboard.setStatus",
+        "title": "Change Status…",
+        "category": "BDS",
+        "icon": "$(circle-outline)"
+      },
+      {
+        "command": "bdsDashboard.setPriority",
+        "title": "Change Priority…",
+        "category": "BDS",
+        "icon": "$(arrow-up)"
+      },
+      {
+        "command": "bdsDashboard.setAssignee",
+        "title": "Change Assignee…",
+        "category": "BDS",
+        "icon": "$(person)"
+      },
+      {
+        "command": "bdsDashboard.claim",
+        "title": "Claim (assign to me, set in progress)",
+        "category": "BDS",
+        "icon": "$(check)"
+      },
+      {
+        "command": "bdsDashboard.closeBead",
+        "title": "Close Issue…",
+        "category": "BDS",
+        "icon": "$(pass)"
+      },
+      {
+        "command": "bdsDashboard.reopenBead",
+        "title": "Reopen Issue…",
+        "category": "BDS",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "bdsDashboard.copyId",
+        "title": "Copy Issue ID",
+        "category": "BDS",
+        "icon": "$(copy)"
+      },
+      {
+        "command": "bdsDashboard.resolveGate",
+        "title": "Resolve Gate…",
+        "category": "BDS",
+        "icon": "$(pass)"
+      },
+      {
+        "command": "bdsDashboard.selectFolder",
+        "title": "Select bds Folder…",
+        "category": "BDS",
+        "icon": "$(folder-opened)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "bdsDashboard.openDashboard",
+          "when": "view == bdsDashboard.tree",
+          "group": "navigation@1"
+        },
+        {
+          "command": "bdsDashboard.createBead",
+          "when": "view == bdsDashboard.tree",
+          "group": "navigation@2"
+        },
+        {
+          "command": "bdsDashboard.refresh",
+          "when": "view == bdsDashboard.tree",
+          "group": "navigation@3"
+        },
+        {
+          "command": "bdsDashboard.showOutput",
+          "when": "view == bdsDashboard.tree",
+          "group": "1_diagnostics"
+        },
+        {
+          "command": "bdsDashboard.selectFolder",
+          "when": "view == bdsDashboard.tree",
+          "group": "1_diagnostics@2"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "bdsDashboard.claim",
+          "when": "view =~ /^bdsDashboard\\.(tree|needsYou)$/ && viewItem =~ /^bead/",
+          "group": "inline@1"
+        },
+        {
+          "command": "bdsDashboard.setStatus",
+          "when": "view =~ /^bdsDashboard\\.(tree|needsYou)$/ && viewItem =~ /^bead/",
+          "group": "1_edit@1"
+        },
+        {
+          "command": "bdsDashboard.setPriority",
+          "when": "view =~ /^bdsDashboard\\.(tree|needsYou)$/ && viewItem =~ /^bead/",
+          "group": "1_edit@2"
+        },
+        {
+          "command": "bdsDashboard.setAssignee",
+          "when": "view =~ /^bdsDashboard\\.(tree|needsYou)$/ && viewItem =~ /^bead/",
+          "group": "1_edit@3"
+        },
+        {
+          "command": "bdsDashboard.closeBead",
+          "when": "view =~ /^bdsDashboard\\.(tree|needsYou)$/ && viewItem == beadOpen",
+          "group": "2_close@1"
+        },
+        {
+          "command": "bdsDashboard.reopenBead",
+          "when": "view =~ /^bdsDashboard\\.(tree|needsYou)$/ && viewItem == beadClosed",
+          "group": "2_close@1"
+        },
+        {
+          "command": "bdsDashboard.copyId",
+          "when": "view =~ /^bdsDashboard\\.(tree|needsYou)$/ && viewItem =~ /^bead/",
+          "group": "9_copy@1"
+        },
+        {
+          "command": "bdsDashboard.resolveGate",
+          "when": "view == bdsDashboard.needsYou && viewItem == gate",
+          "group": "inline@1"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "bdsDashboard.openBead",
+          "when": "false"
+        },
+        {
+          "command": "bdsDashboard.setStatus",
+          "when": "false"
+        },
+        {
+          "command": "bdsDashboard.setPriority",
+          "when": "false"
+        },
+        {
+          "command": "bdsDashboard.setAssignee",
+          "when": "false"
+        },
+        {
+          "command": "bdsDashboard.claim",
+          "when": "false"
+        },
+        {
+          "command": "bdsDashboard.closeBead",
+          "when": "false"
+        },
+        {
+          "command": "bdsDashboard.reopenBead",
+          "when": "false"
+        },
+        {
+          "command": "bdsDashboard.copyId",
+          "when": "false"
+        },
+        {
+          "command": "bdsDashboard.resolveGate",
+          "when": "false"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "BDS Dashboard",
+      "properties": {
+        "bdsDashboard.bdsPath": {
+          "type": "string",
+          "default": "bds",
+          "markdownDescription": "Path to the `bds` executable. Leave as `bds` to use your PATH."
+        },
+        "bdsDashboard.defaultTab": {
+          "type": "string",
+          "enum": [
+            "overview",
+            "roadmap",
+            "board",
+            "fleet",
+            "molecules"
+          ],
+          "default": "overview",
+          "description": "Tab the dashboard opens on."
+        },
+        "bdsDashboard.issueLimit": {
+          "type": "number",
+          "default": 2000,
+          "minimum": 50,
+          "description": "Maximum number of issues loaded per refresh. Larger projects paint more slowly."
+        },
+        "bdsDashboard.pollIntervalSeconds": {
+          "type": "number",
+          "default": 5,
+          "minimum": 0,
+          "markdownDescription": "Seconds between checks for changes made outside the editor — by an agent, a teammate, or your own terminal. Each check is a single `bds list --limit 1`; the full reload only runs when something actually changed, and nothing is checked while every BDS view is hidden or the window is in the background. `0` disables it entirely."
+        },
+        "bdsDashboard.showClosed": {
+          "type": "boolean",
+          "default": true,
+          "description": "Include closed issues in the board and the sidebar tree."
+        },
+        "bdsDashboard.assignee": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Who you are in BeadSharp, for the sidebar's **Needs You** section. Leave empty to use the same identity `bds` does: `BEADS_ACTOR`, then `git config user.name`, then your OS username."
+        },
+        "bdsDashboard.notifications": {
+          "type": "string",
+          "enum": [
+            "off",
+            "gates",
+            "gates-and-blocked"
+          ],
+          "enumDescriptions": [
+            "Never show a notification.",
+            "Notify when a gate needs a human.",
+            "Also notify when an issue assigned to you becomes blocked."
+          ],
+          "default": "off",
+          "markdownDescription": "Show a notification when a gate opens, or when an issue assigned to you becomes blocked. Opt-in: it only evaluates snapshots the dashboard already fetched, so it never spawns `bds` on its own. Each gate notifies at most once per window session."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "npm run build:js && npm run build:css",
+    "build:js": "node esbuild.mjs",
+    "build:css": "tailwindcss -i src/webview/styles/globals.css -o dist/webview.css",
+    "build:prod": "node esbuild.mjs --production && tailwindcss -i src/webview/styles/globals.css -o dist/webview.css --minify",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.webview.json --noEmit",
+    "lint": "eslint src",
+    "lint:fix": "eslint src --fix",
+    "test": "vitest run",
+    "test:ci": "vitest run --exclude src/test/bds-live.test.ts",
+    "test:electron": "node scripts/run-electron-test.mjs",
+    "test:webview": "node scripts/run-webview-test.mjs",
+    "test:e2e:editing": "node scripts/e2e/editing-suite.spec.mjs",
+    "test:e2e:coordination": "node scripts/e2e/agent-coordination.spec.mjs",
+    "test:e2e:insight": "node scripts/e2e/insight-health.spec.mjs",
+    "test:e2e:board": "node scripts/e2e/sidebar-board-parity.spec.mjs",
+    "test:e2e:molecules": "node scripts/e2e/molecules-gates.spec.mjs",
+    "preview": "npm run build && node scripts/render-preview.mjs",
+    "capture": "npm run build && node scripts/capture-screens.mjs",
+    "demo:seed": "node scripts/seed-demo-workspace.mjs --force",
+    "capture:demo": "npm run demo:seed && npm run build && node scripts/capture-screens.mjs --demo",
+    "gif": "npm run demo:seed && npm run build && node scripts/record-demo.mjs",
+    "audit:ci": "npm audit --audit-level=low",
+    "package": "npm run build:prod && vsce package --no-dependencies",
+    "install:local": "node scripts/install-local.mjs",
+    "vscode:prepublish": "npm run build:prod",
+    "verify": "npm run lint && npm run typecheck && npm test && npm run build && npm run audit:ci"
+  },
+  "dependencies": {
+    "@dnd-kit/core": "^6.3.1",
+    "@dnd-kit/sortable": "^10.0.0",
+    "@dnd-kit/utilities": "^3.2.2",
+    "@radix-ui/react-dialog": "^1.1.23",
+    "@radix-ui/react-dropdown-menu": "^2.1.24",
+    "@radix-ui/react-popover": "^1.1.23",
+    "@radix-ui/react-progress": "^1.1.16",
+    "@radix-ui/react-scroll-area": "^1.2.18",
+    "@radix-ui/react-select": "^2.3.7",
+    "@radix-ui/react-separator": "^1.1.15",
+    "@radix-ui/react-slot": "^1.3.3",
+    "@radix-ui/react-tabs": "^1.1.21",
+    "@radix-ui/react-tooltip": "^1.2.16",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "date-fns": "^4.4.0",
+    "lucide-react": "^1.28.0",
+    "react": "^19.2.8",
+    "react-dom": "^19.2.8",
+    "recharts": "^3.10.1",
+    "tailwind-merge": "^3.6.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@tailwindcss/cli": "^4.3.3",
+    "@types/node": "^22.19.2",
+    "@types/react": "^19.2.18",
+    "@types/react-dom": "^19.2.4",
+    "@types/vscode": "~1.105.0",
+    "@vscode/test-electron": "^3.1.0",
+    "@vscode/vsce": "^4.0.0",
+    "esbuild": "^0.28.1",
+    "eslint": "^10.8.0",
+    "jsdom": "^29.1.1",
+    "playwright": "^1.62.1",
+    "tailwindcss": "^4.3.3",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.66.0",
+    "vitest": "^4.1.10"
+  },
+  "overrides": {
+    "@parcel/watcher": "^2.6.0"
+  }
+}

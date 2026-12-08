@@ -64,6 +64,7 @@ Output: `dist/cli/bds.exe` (~6 MB) + `e_sqlite3.dll`, `dist/server/bds-server.ex
     config.yaml      pre-database settings: server, api-key, project, agents-file
     bdsharp.db       issues, dependencies, labels, comments, events, history
     issues.jsonl     export written by `bds sync --flush-only`
+    last-touched     rewritten on every write (editor refresh signal)
 ```
 
 Discovery walks up from the current directory (or `-C <dir>`) looking for `.bdsharp`. `BDSHARP_DIR` overrides the
@@ -518,6 +519,7 @@ dotnet publish src/BeadSharp.Server/BeadSharp.Server.csproj -c Release -r win-x6
     config.yaml      建库前就要读到的设置：server、api-key、project、agents-file
     bdsharp.db       issue、依赖、标签、评论、事件、历史
     issues.jsonl     由 `bds sync --flush-only` 生成
+    last-touched     每次写入后刷新（供编辑器感知变更）
 ```
 
 查找工作区时从当前目录（或 `-C <目录>`）向上找 `.bdsharp`。`BDSHARP_DIR` 可直接指定目录，`BEADS_DIR` 作为兼容别名

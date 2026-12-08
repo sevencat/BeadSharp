@@ -427,15 +427,27 @@ internal static partial class Commands
         var custom = env.Service.CustomTypes();
         var dto = new TypesDto
         {
-            Core = IssueTypes.Core.ToList(),
-            Custom = custom,
-            System = new List<string>(),
-            All = IssueTypes.Core.Concat(custom).Distinct(StringComparer.OrdinalIgnoreCase).ToList()
+            Core = IssueTypes.Core.Select(ToTypeDef).ToList(),
+            Custom = custom.Select(ToTypeDef).ToList(),
+            System = new List<TypeDefDto>(),
+            All = IssueTypes.Core.Concat(custom).Distinct(StringComparer.OrdinalIgnoreCase).Select(ToTypeDef).ToList()
         };
         if (options.Json) Out.Json(dto);
-        else foreach (var type in dto.All) Console.WriteLine(type);
+        else foreach (var type in dto.All) Console.WriteLine(type.Name);
         return 0;
     }
+
+    private static TypeDefDto ToTypeDef(string name) =>
+        new() { Name = name, Description = IssueTypes.DescriptionOf(name) };
+
+    private static StatusDefDto ToStatusDef(string name) =>
+        new()
+        {
+            Name = name,
+            Category = Core.Model.Statuses.CategoryOf(name),
+            Description = Core.Model.Statuses.DescriptionOf(name),
+            Icon = Core.Model.Statuses.IconOf(name)
+        };
 
     private static int StatusesCommand(List<string> rest, GlobalOptions options)
     {
@@ -444,12 +456,15 @@ internal static partial class Commands
         var custom = env.Service.CustomStatuses();
         var dto = new StatusesDto
         {
-            BuiltIn = Core.Model.Statuses.BuiltIn.ToList(),
-            Custom = custom,
-            All = Core.Model.Statuses.BuiltIn.Concat(custom).Distinct(StringComparer.OrdinalIgnoreCase).ToList()
+            BuiltIn = Core.Model.Statuses.BuiltIn.Select(ToStatusDef).ToList(),
+            Custom = custom.Select(ToStatusDef).ToList(),
+            All = Core.Model.Statuses.BuiltIn.Concat(custom)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Select(ToStatusDef)
+                .ToList()
         };
         if (options.Json) Out.Json(dto);
-        else foreach (var status in dto.All) Console.WriteLine(status);
+        else foreach (var status in dto.All) Console.WriteLine(status.Name);
         return 0;
     }
 

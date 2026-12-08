@@ -9,10 +9,46 @@ namespace BeadSharp.Core.Storage.Sqlite;
 public sealed class SqliteStore : IStore
 {
     private readonly SqliteDatabase _db;
+    private readonly string _signalPath;
+    private readonly object _signalGate = new();
+    private DateTime _lastSignal = DateTime.MinValue;
+
+    /// <summary>
+    /// Minimum gap between two <c>last-touched</c> writes. A mutation is a single statement and
+    /// a human cannot act twice inside this window, so throttling keeps bulk imports from
+    /// rewriting the signal file thousands of times while the watcher still fires per action.
+    /// </summary>
+    private static readonly TimeSpan SignalInterval = TimeSpan.FromMilliseconds(150);
 
     public SqliteStore(string databasePath)
     {
         _db = new SqliteDatabase(databasePath);
+        var directory = Path.GetDirectoryName(Path.GetFullPath(databasePath));
+        _signalPath = Path.Combine(directory ?? ".", "last-touched");
+        _db.AfterWrite = Touch;
+    }
+
+    /// <summary>
+    /// Writes <c>.bdsharp/last-touched</c> so editors watching the directory know something changed.
+    /// bd emits the same file; the Beads dashboard uses it to refresh instantly instead of polling.
+    /// </summary>
+    private void Touch()
+    {
+        lock (_signalGate)
+        {
+            var now = DateTime.UtcNow;
+            if (now - _lastSignal < SignalInterval) return;
+            _lastSignal = now;
+        }
+
+        try
+        {
+            File.WriteAllText(_signalPath, DateTimeOffset.UtcNow.ToString("o"));
+        }
+        catch
+        {
+            // Read-only or missing directory: the signal is an optimisation, not a requirement.
+        }
     }
 
     public string Backend => "sqlite";

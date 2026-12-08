@@ -1,0 +1,55 @@
+# Everything the extension does not need at runtime. The two bundles in dist/
+# are self-contained, so no source and no node_modules are shipped.
+.bdsharp/**
+.beads/**
+.agents/**
+.claude/**
+.codex/**
+.cursor/**
+.superpowers/**
+.velox/**
+.github/**
+.vscode/**
+design-system/**
+scripts/**
+src/**
+node_modules/**
+
+.editorconfig
+.eslintcache
+.gitattributes
+.gitignore
+.vscode-test/**
+**/*.map
+**/tsconfig*.json
+**/*.ts
+**/*.tsx
+
+AGENTS.md
+CLAUDE.md
+CONTRIBUTING.md
+README.upstream.md
+README.vi.upstream.md
+README.zh-cn.upstream.md
+CHANGELOG.upstream.md
+esbuild.mjs
+eslint.config.mjs
+package-lock.json
+vitest.config.mts
+*.vsix
+
+dist/test/**
+dist/test-artifacts/**
+# The review harness writes its host pages next to the bundles.
+dist/preview-*.html
+
+# Ad-hoc bd export/backup files (e.g. from a bootstrap/recovery) can land at the
+# repo root; they are workspace data, never runtime code, and must not ship.
+*.jsonl
+
+# Screenshots and the demo GIF are 5.6 MB and every one of them is dead weight
+# inside the package: vsce rewrites the README's relative image paths to
+# raw.githubusercontent URLs at packaging time, so the copies the reader sees are
+# always the ones on the default branch, never these. Shipping them would triple
+# the download for bytes nothing ever loads.
+docs/**

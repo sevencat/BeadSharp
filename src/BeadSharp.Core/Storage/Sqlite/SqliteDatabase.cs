@@ -193,6 +193,24 @@ public sealed class SqliteDatabase : IDisposable
 
     internal IntPtr Handle => _db;
 
+    /// <summary>
+    /// Invoked after a statement that changed data. BeadSharp uses it to emit the
+    /// <c>.bdsharp/last-touched</c> signal that dashboards watch, the same way bd does.
+    /// </summary>
+    public Action? AfterWrite { get; set; }
+
+    private void Wrote()
+    {
+        try
+        {
+            AfterWrite?.Invoke();
+        }
+        catch
+        {
+            // A failed signal must never fail the write that succeeded.
+        }
+    }
+
     public SqliteStatement Prepare(string sql) => Sqlite3.Prepare(_db, sql);
 
     /// <summary>Runs one or more semicolon separated statements.</summary>
@@ -210,7 +228,9 @@ public sealed class SqliteDatabase : IDisposable
         using var st = Prepare(sql);
         st.Bind(args);
         st.StepToEnd();
-        return Sqlite3.Changes(_db);
+        var changes = Sqlite3.Changes(_db);
+        if (changes > 0) Wrote();
+        return changes;
     }
 
     public long ExecuteInsert(string sql, params object?[] args)
@@ -218,7 +238,9 @@ public sealed class SqliteDatabase : IDisposable
         using var st = Prepare(sql);
         st.Bind(args);
         st.StepToEnd();
-        return Sqlite3.LastInsertRowId(_db);
+        var id = Sqlite3.LastInsertRowId(_db);
+        Wrote();
+        return id;
     }
 
     public List<T> Query<T>(string sql, object?[] args, Func<SqliteRow, T> map)

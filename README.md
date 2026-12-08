@@ -239,9 +239,10 @@ One SQLite database per workspace, WAL mode, `BEGIN IMMEDIATE` for writes. Layou
 ```
 <project>/.bdsharp/
     metadata.json    database + jsonl file names
-    config.yaml      connection settings (server / api-key / project)
+    config.yaml      connection settings (server / api-key / project / user / password)
     bdsharp.db       issues, dependencies, labels, comments, events, history
     issues.jsonl     export written by `sync --flush-only`
+    last-touched     rewritten on every write so editors know to refresh
 ```
 
 | Table | Purpose |
