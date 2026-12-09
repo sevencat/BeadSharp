@@ -1,18 +1,27 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk" TreatAsLocalProperty="PublishTrimmed">
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <AssemblyName>bds</AssemblyName>
     <RootNamespace>BeadSharp.Cli</RootNamespace>
-    <PublishAot>true</PublishAot>
+    <PublishAot>false</PublishAot>
+    <!-- NativeAOT 隐含裁剪：ILC 只要看到 PublishTrimmed=false 就直接报错。有些 IDE/发布向导会默认
+         传 -p:PublishTrimmed=false，所以这里在 AOT 时强制回 true（TreatAsLocalProperty 让项目能覆盖
+         命令行全局属性）。要发布未裁剪的框架依赖版本，请同时指定 -p:PublishAot=false。 -->
+    <_BdsTrimDisabledExternally Condition="'$(PublishTrimmed)' == 'false'">true</_BdsTrimDisabledExternally>
+    <PublishTrimmed Condition="'$(PublishAot)' == 'true'">true</PublishTrimmed>
     <OptimizationPreference>Size</OptimizationPreference>
     <StripSymbols>true</StripSymbols>
-    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
   </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\BeadSharp.Core\BeadSharp.Core.csproj" />
   </ItemGroup>
+
+  <Target Name="_BdsTrimOverrideWarning" BeforeTargets="PrepareForPublish"
+          Condition="'$(_BdsTrimDisabledExternally)' == 'true' and '$(PublishAot)' == 'true'">
+    <Warning Text="PublishAot=true 时裁剪是强制的，已忽略外部的 PublishTrimmed=false。" />
+  </Target>
 
 </Project>

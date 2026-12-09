@@ -1,9 +1,13 @@
-<Project Sdk="Microsoft.NET.Sdk.Web">
+<Project Sdk="Microsoft.NET.Sdk.Web" TreatAsLocalProperty="PublishTrimmed">
 
   <PropertyGroup>
     <AssemblyName>bds-server</AssemblyName>
     <RootNamespace>BeadSharp.Server</RootNamespace>
     <PublishAot>true</PublishAot>
+    <!-- 同 BeadSharp.Cli：NativeAOT 隐含裁剪，外部的 PublishTrimmed=false 会让 ILC 报错，
+         AOT 时强制回 true；未裁剪的框架依赖发布请显式 -p:PublishAot=false。 -->
+    <_BdsTrimDisabledExternally Condition="'$(PublishTrimmed)' == 'false'">true</_BdsTrimDisabledExternally>
+    <PublishTrimmed Condition="'$(PublishAot)' == 'true'">true</PublishTrimmed>
     <OptimizationPreference>Size</OptimizationPreference>
     <StripSymbols>true</StripSymbols>
     <InvariantGlobalization>true</InvariantGlobalization>
@@ -15,5 +19,21 @@
   <ItemGroup>
     <ProjectReference Include="..\BeadSharp.Core\BeadSharp.Core.csproj" />
   </ItemGroup>
+
+  <!--
+    内嵌网页控制台：ui/ 里的 Quasar 工程 `npm run build` 会把单文件 index.html.gz 写到
+    WebUI/，这里只嵌这一份 gzip，发布产物里不再需要附带任何 WebUI 目录。
+  -->
+  <ItemGroup>
+    <None Remove="WebUI\index.html.gz" Condition="Exists('WebUI\index.html.gz')" />
+    <EmbeddedResource Include="WebUI\index.html.gz"
+                      Condition="Exists('WebUI\index.html.gz')"
+                      LogicalName="BeadSharp.Server.WebUI.index.html.gz" />
+  </ItemGroup>
+
+  <Target Name="_BdsTrimOverrideWarning" BeforeTargets="PrepareForPublish"
+          Condition="'$(_BdsTrimDisabledExternally)' == 'true' and '$(PublishAot)' == 'true'">
+    <Warning Text="PublishAot=true 时裁剪是强制的，已忽略外部的 PublishTrimmed=false。" />
+  </Target>
 
 </Project>

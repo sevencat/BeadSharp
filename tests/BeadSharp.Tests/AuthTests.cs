@@ -157,6 +157,56 @@ public class AuthTests : IDisposable
     }
 
     [Fact]
+    public void SetFileValue_splits_credentials_out_of_the_server_url()
+    {
+        var workspace = Core.Workspace.Create(_root, "demo");
+
+        workspace.SetFileValue("server", "http://alice:s3cret@127.0.0.1:8787");
+
+        var reloaded = Core.Workspace.FromBeadsDir(workspace.BeadsDir);
+        Assert.Equal("http://127.0.0.1:8787", reloaded.ServerUrl);
+        Assert.Equal("alice", reloaded.UserName);
+        Assert.Equal("s3cret", reloaded.Password);
+        Assert.True(reloaded.IsRemote);
+        Assert.Equal("http://127.0.0.1:8787", reloaded.GetFileValue("server"));
+    }
+
+    [Fact]
+    public void SetFileValue_unset_server_switches_back_to_local()
+    {
+        var workspace = Core.Workspace.Create(_root, "demo");
+        workspace.SetFileValue("server", "http://127.0.0.1:8787");
+        workspace.SetFileValue("user", "alice");
+        workspace.SetFileValue("password", "s3cret");
+
+        workspace.SetFileValue("server", null);
+        workspace.SetFileValue("user", null);
+        workspace.SetFileValue("password", null);
+
+        var reloaded = Core.Workspace.FromBeadsDir(workspace.BeadsDir);
+        Assert.Null(reloaded.ServerUrl);
+        Assert.Null(reloaded.UserName);
+        Assert.Null(reloaded.Password);
+        Assert.False(reloaded.IsRemote);
+        Assert.Equal(Core.Workspace.DirectoryName, Path.GetFileName(reloaded.BeadsDir));
+    }
+
+    [Fact]
+    public void SetFileValue_resets_project_and_agents_file_to_defaults()
+    {
+        var workspace = Core.Workspace.Create(_root, "demo");
+        workspace.SetFileValue("project", "other-project");
+        workspace.SetFileValue("agents-file", "docs/AGENTS.md");
+        Assert.Equal("docs/AGENTS.md", workspace.GetFileValue("agents-file"));
+
+        workspace.SetFileValue("project", null);
+        workspace.SetFileValue("agents-file", null);
+
+        Assert.Equal(Core.Agents.AgentInstructions.DefaultFileName, workspace.GetFileValue("agents-file"));
+        Assert.Equal(Path.GetFileName(workspace.Root), workspace.GetFileValue("project"));
+    }
+
+    [Fact]
     public void Environment_overrides_the_stored_password()
     {
         var workspace = Core.Workspace.Create(_root, "demo");

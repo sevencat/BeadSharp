@@ -2,7 +2,7 @@
 description: BeadSharp (bds) 任务追踪与依赖管理规范
 alwaysApply: true
 enabled: true
-updatedAt: 2026-12-08T13:07:42.739+08:00
+updatedAt: 2026-12-09T08:28:53.406+08:00
 provider: 
 ---
 
@@ -10,13 +10,14 @@ provider:
 
 # 任务追踪与依赖管理规范 (BeadSharp / bds)
 
-本项目使用本地 SQLite 版的 `bds`（BeadSharp）管理开发任务与依赖关系，状态目录是 `.bdsharp/`
-（不要手工编辑其中的文件，也不要使用 bd 的 `.beads/`）。在执行任何编码工作前，请严格遵循以下流程：
+本项目用 `bds`（BeadSharp）管理开发任务与依赖。数据位置取决于运行模式：本地模式是 `.bdsharp/bdsharp.db`（SQLite，
+`issues.jsonl` 为导出副本）；远程模式数据在服务器上，本地 `.bdsharp/` 只有 `config.yaml` 等连接设置，
+没有 `bdsharp.db`（不要手工编辑这些文件，也不要使用 bd 的 `.beads/`）。在执行任何编码工作前，请严格遵循以下流程：
 
 1. **查阅待办**：开始新会话或接手需求时，先在终端运行 `bds ready` 查看当前无阻塞的可执行任务，或运行 `bds list` 了解整体进度。
 2. **拆分与建单**：遇到复杂多步骤需求时，先用 `bds create "任务标题" --type task --priority 1` 创建任务，并用 `bds dep add <子任务ID> <前置任务ID>` 绑定依赖关系。
 3. **状态流转**：开始修改代码前，执行 `bds update <ID> --status in_progress` 认领任务；完成编码并验证通过后，立即执行 `bds close <ID> --reason "完成说明"` 关闭任务。
-4. **同步导出**：每次阶段性结束或准备提交 Git 前，运行 `bds sync --flush-only` 确保数据已刷新到 `.bdsharp/issues.jsonl`。
+4. **同步导出**：每次阶段性结束或准备提交 Git 前，运行 `bds sync --flush-only` 导出 `.bdsharp/issues.jsonl`（远程模式只是本地导出，不写回服务器）。
 
 补充约定：
 

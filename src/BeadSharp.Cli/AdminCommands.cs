@@ -170,9 +170,27 @@ internal static partial class Commands
             return args.Flag("help") ? 0 : 2;
         }
 
-        using var env = CliEnv.Open(options);
         var sub = args.Positional[0];
         var tail = args.Positional.Skip(1).ToList();
+        var key = tail.Count > 0 ? tail[0] : "";
+
+        // Connection settings live in config.yaml, so they must be editable even when the configured
+        // server is down or the credentials are wrong — otherwise the workspace could never be pointed
+        // back at a local database.
+        if (key.Length > 0 && Core.Workspace.IsFileKey(key) && sub is "get" or "set" or "unset")
+        {
+            return ConfigFileValue(sub, tail, options);
+        }
+
+        if (sub is "list" or "show") return ConfigList(options);
+
+        if (sub == "validate")
+        {
+            Console.WriteLine("configuration ok");
+            return 0;
+        }
+
+        using var env = CliEnv.Open(options);
 
         switch (sub)
         {
@@ -204,21 +222,6 @@ internal static partial class Commands
                 if (!options.Quiet) Console.WriteLine($"unset {tail[0]}");
                 return 0;
             }
-            case "list":
-            case "show":
-            {
-                var all = env.Service.ListConfig();
-                if (options.Json)
-                {
-                    Out.Json(new BeadSharp.Core.Json.ListConfigDto { Config = all });
-                    return 0;
-                }
-                foreach (var pair in all.OrderBy(p => p.Key, StringComparer.Ordinal))
-                {
-                    Console.WriteLine($"{pair.Key}={pair.Value}");
-                }
-                return 0;
-            }
             case "set-many":
             {
                 env.EnsureWritable();
@@ -230,14 +233,85 @@ internal static partial class Commands
                 }
                 return 0;
             }
-            case "validate":
-            {
-                Console.WriteLine("configuration ok");
-                return 0;
-            }
             default:
                 throw new BeadException($"unknown config subcommand: {sub}", 2, "invalid");
         }
+    }
+
+    /// <summary>Reads or writes a config.yaml key without opening a store, so a broken server stays repairable.</summary>
+    private static int ConfigFileValue(string sub, List<string> tail, GlobalOptions options)
+    {
+        var workspace = Core.Workspace.Find(options.Directory, options.DbPath)
+            ?? throw new BeadException(
+                "not a BeadSharp workspace (no .bdsharp directory found); run 'bds init' first", 1, "no_workspace");
+        var key = tail[0];
+
+        switch (sub)
+        {
+            case "set":
+            {
+                if (options.ReadOnly) throw new BeadException("read-only mode: write operations are blocked", 1, "readonly");
+                if (tail.Count < 2) throw new BeadException("config set: <key> <value>", 2, "invalid");
+                var value = string.Join(" ", tail.Skip(1));
+                workspace.SetFileValue(key, value);
+                if (!options.Quiet) Console.WriteLine($"{key} = {value}");
+                return 0;
+            }
+            case "unset":
+            {
+                if (options.ReadOnly) throw new BeadException("read-only mode: write operations are blocked", 1, "readonly");
+                workspace.SetFileValue(key, null);
+                if (!options.Quiet) Console.WriteLine($"unset {key}");
+                return 0;
+            }
+            default:
+            {
+                var value = workspace.GetFileValue(key);
+                if (options.Json)
+                {
+                    Out.Json(new BeadSharp.Core.Json.ConfigValueDto { Key = key, Value = value ?? "" });
+                    return 0;
+                }
+                Console.WriteLine(value ?? "");
+                return 0;
+            }
+        }
+    }
+
+    /// <summary>Lists settings; falls back to the config.yaml keys when the store cannot be reached.</summary>
+    private static int ConfigList(GlobalOptions options)
+    {
+        var all = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            using var env = CliEnv.Open(options);
+            all = env.Service.ListConfig();
+        }
+        catch (BeadException)
+        {
+            var workspace = Core.Workspace.Find(options.Directory, options.DbPath);
+            if (workspace is null) throw;
+            foreach (var key in Core.Workspace.FileKeys)
+            {
+                var value = workspace.GetFileValue(key);
+                if (string.IsNullOrWhiteSpace(value)) continue;
+                all[key] = key.Equals("password", StringComparison.OrdinalIgnoreCase)
+                    ? BeadService.MaskedPassword
+                    : value!;
+            }
+            Console.Error.WriteLine("warning: store unavailable; showing config.yaml keys only");
+        }
+
+        if (options.Json)
+        {
+            Out.Json(new BeadSharp.Core.Json.ListConfigDto { Config = all });
+            return 0;
+        }
+        foreach (var pair in all.OrderBy(p => p.Key, StringComparer.Ordinal))
+        {
+            Console.WriteLine($"{pair.Key}={pair.Value}");
+        }
+        return 0;
     }
 
     private static int Context(List<string> rest, GlobalOptions options)

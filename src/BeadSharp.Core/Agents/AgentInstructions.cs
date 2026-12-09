@@ -49,79 +49,214 @@ public static class AgentInstructions
         return null;
     }
 
-    /// <summary>Short form: a pointer to <c>bds prime</c> plus the handful of commands agents need.</summary>
+    /// <summary>Default form: task tracking plus the workflow, shell and git rules agents must follow.</summary>
     public static string Snippet() =>
         BeginMarker + "\n\n" +
         """
-        ## BeadSharp task tracking (`bds`)
+        # Agent Instructions
 
-        Work is tracked in `.bdsharp/` with `bds`, a slim bd-compatible issue tracker.
-        Do not edit `.bdsharp/` by hand; use the commands.
+        本项目用 `bds`（BeadSharp，bd 兼容的轻量任务追踪器）管理任务、依赖与进度。计划、进度、待办与经验都记在
+        `bds` 里，不要另外创建 `TODO.md` / `MEMORY.md` 之类的临时文件；也不要读写 bd 的 `.beads` 目录。
 
-        - `bds ready` - open, unblocked work; start here
-        - `bds list --status=open` / `bds show <id>` / `bds search "<text>"`
-        - `bds update <id> --status in_progress` to claim, `bds close <id> --reason "..."` when done
-        - `bds dep add <blocked-id> <blocker-id>` to record a dependency
-        - `bds sync --flush-only` before committing so `.bdsharp/issues.jsonl` stays current
-        - `bds prime` prints full, always-current workflow context
+        任务数据存哪里取决于运行模式，两种模式下都只通过 `bds` 访问，不要手工编辑 `.bdsharp/` 里的文件：
+
+        - **本地模式（默认）**：数据在仓库根的 `.bdsharp/bdsharp.db`（SQLite），`issues.jsonl` 只是它的导出副本。
+          需要给人看或随仓库提交时运行 `bds sync --flush-only`，不要手改 JSONL，也不要反过来导入。
+        - **远程模式**（`bds init --server ...`，或设置了 `BEADS_SERVER`）：任务存在服务器上，本地 `.bdsharp/`
+          只有 `config.yaml`（服务器、项目、账号等连接设置）与 `metadata.json`，**没有 `bdsharp.db`**。
+          `bds sync --flush-only` 只是把服务器数据导出成本地 `issues.jsonl` 供查看，不会写回服务器。
+
+        ## 快速参考
+
+        ```bash
+        bds ready                              # 查看无阻塞的可执行任务
+        bds show <id>                          # 查看任务详情
+        bds update <id> --status in_progress    # 认领任务
+        bds close <id> --reason "完成说明"       # 关闭任务
+        bds prime                              # 刷新完整工作流上下文
+        bds sync --flush-only                  # 导出 .bdsharp/issues.jsonl
+        ```
+
+        ## 非交互式命令
+
+        调用文件或远程命令时始终带非交互参数，避免卡在确认提示上：
+
+        - 文件操作：`cp -f`、`mv -f`、`rm -f`、`rm -rf`
+        - 远程/包管理：`scp -o BatchMode=yes`、`ssh -o BatchMode=yes`、`apt-get -y`
+        - PowerShell：`Remove-Item -Confirm:$false -Force`、`Copy-Item -Force`
+
+        ## 工作流规则（Cline / CodeBuddy）
+
+        ### 1. 快捷执行指令（“继续” / “go”）
+
+        用户只回复“继续”“go”“continue”“next”时，不必二次确认，直接执行：
+
+        1. **检查断点**：`bds list --status=in_progress`，有进行中的任务就 `bds show <id>` 从断点继续；
+        2. **领取新任务**：否则 `bds ready` 取最高优先级就绪任务；列表为空则汇报被阻塞的任务及原因后停止；
+        3. **认领并评估**：`bds update <id> --status in_progress` 后 `bds show <id>` 读完整需求，体量过大先拆分；
+        4. **验证并关闭**：编译/测试通过后立即 `bds close <id> --reason "完成内容与测试结果"`；
+        5. **暂存并汇报**：`git add` 本次改动，汇报任务 ID 与改动摘要，然后停下等待用户确认。
+
+        ### 2. 任务体量评估与自动拆分
+
+        认领或执行任何 `feature` / `task` 类型的任务时，出现以下任一情况就**严禁在单个任务里硬做完**，必须立即拆分：
+
+        1. **上下文消耗预警**：单个任务无法在一次干净的会话（Context Window）内完成并验证测试。
+        2. **发现隐藏依赖**：实现过程中发现未预料的前置重构或独立子需求。
+
+        **拆分执行步骤：**
+
+        - **开工前发现过大**：
+          1. 升级为史诗：`bds update <当前ID> --type epic`
+          2. 建最小可测子任务：`bds create "子任务标题" --parent <当前ID> --type task`
+          3. 建立先后依赖（如有）：`bds dep add <子任务2> <子任务1>`
+          4. 重新 `bds ready` 领取第一个无阻塞子任务，不要停留在原史诗上
+        - **开发到一半发现太大**：保留当前任务，先完成已写的部分；把剩余需求拆成新任务
+          （`bds create "标题"`），并用 `bds dep add <新ID> <当前ID> --type discovered-from` 标记来源，
+          随后照常验证并 `bds close <当前ID>` 关闭当前部分。
+
+        ## Git 约定（只暂存，不提交）
+
+        - **允许**：`git status`、`git diff`、`git add <文件>`，把完成或阶段性的改动放进暂存区供用户查看。
+        - **禁止**：除非用户在当前这一轮明确要求，否则**绝不**执行 `git commit`、`git push`，也不改写历史。
+        - **先确认**：`git reset --hard`、`git checkout -- .`、`git clean`、`bds delete` 等破坏性操作，
+          先说明影响再等用户同意。
+
+        ## 每个任务的收尾清单
+
+        1. **补齐任务单**：发现的遗留问题或新需求用 `bds create` 建单，并用 `discovered-from` 关联当前任务。
+        2. **跑质量门禁**：代码有改动就跑构建、测试与静态检查，全部通过才关闭。
+        3. **必须关闭**：`bds close <id> --reason "完成了什么、通过了什么测试"`，不要留在 `in_progress`。
+        4. **暂存改动**：`git add` 本次涉及的文件。
+        5. **汇报并停下**：任务 ID、暂存文件、验证结果、下一个 `bds ready` 预览，然后等待用户。
+
+        需要完整命令参考时运行 `bds prime` 或 `bds onboard --full`。
 
         """ + "\n" + EndMarker + "\n";
 
-    /// <summary>Long form: the complete command reference, for agents that cannot run <c>bds prime</c>.</summary>
+    /// <summary>Long form: the complete rule set and command reference, for agents that cannot run <c>bds prime</c>.</summary>
     public static string Full() =>
         BeginMarker + "\n\n" +
         """
-        ## BeadSharp task tracking (`bds`)
+        # Agent Instructions
 
-        `bds` is a slim, bd-compatible issue tracker. State lives in `.bdsharp/`
-        (`bdsharp.db` plus the `issues.jsonl` export). Never edit those files by hand.
+        `bds` 是 bd 兼容的轻量任务追踪器。任务数据存哪里取决于运行模式，两种模式下都只通过 `bds` 访问，
+        不要手工编辑 `.bdsharp/` 里的文件，也不要读写 bd 的 `.beads` 目录；计划、进度、待办与经验同样记在
+        `bds` 里，不要另建 `TODO.md` / `MEMORY.md` 之类的临时文件。
 
-        ### Workflow
+        - **本地模式（默认）**：`.bdsharp/bdsharp.db` 是 SQLite 数据库，`issues.jsonl` 只是它的导出副本。
+        - **远程模式**（`bds init --server ...` / `BEADS_SERVER`）：数据在服务器上，本地 `.bdsharp/` 只有
+          `config.yaml`（连接设置）、`metadata.json` 和导出用的 `issues.jsonl`，**没有 `bdsharp.db`**；
+          `bds sync --flush-only` 只导出到本地 JSONL，不写回服务器。
 
-        1. `bds ready` - pick the highest-priority unblocked issue
-        2. `bds update <id> --status in_progress` - claim it before you start
-        3. implement the change
-        4. `bds close <id> --reason "what changed"` - one line, no ceremony
-        5. `bds sync --flush-only` - refresh `.bdsharp/issues.jsonl` before committing
+        ## 快速参考
 
-        ### Issues
+        ```bash
+        bds ready                              # 查看无阻塞的可执行任务
+        bds show <id>                          # 查看任务详情
+        bds update <id> --status in_progress    # 认领任务
+        bds close <id> --reason "..."           # 关闭任务
+        bds prime                              # 刷新完整工作流上下文
+        bds sync --flush-only                  # 导出 .bdsharp/issues.jsonl
+        ```
 
-        | Command | Purpose |
+        ## 非交互式命令
+
+        调用文件或远程命令时始终带非交互参数，避免卡在确认提示上：
+
+        - 文件操作：`cp -f`、`mv -f`、`rm -f`、`rm -rf`、`cp -rf`
+        - 远程/包管理：`scp -o BatchMode=yes`、`ssh -o BatchMode=yes`、`apt-get -y`、
+          `HOMEBREW_NO_AUTO_UPDATE=1 brew ...`
+        - PowerShell：`Remove-Item -Confirm:$false -Force`、`Copy-Item -Force`，不要用等待输入的交互命令
+
+        ## 工作流
+
+        1. `bds ready` - 挑选优先级最高、未被阻塞的任务
+        2. `bds update <id> --status in_progress` - 开始前认领
+        3. 实现改动
+        4. `bds close <id> --reason "改了什么"` - 一句话说明，不必客套
+        5. `bds sync --flush-only` - 导出 `.bdsharp/issues.jsonl`（本地模式即提交前刷新）
+
+        ### 1. 快捷执行指令（“继续” / “go”）
+
+        用户只回复“继续”“go”“continue”“next”时，不必二次确认，直接执行：
+
+        1. **检查断点**：`bds list --status=in_progress`，有进行中的任务就 `bds show <id>` 从断点继续；
+        2. **领取新任务**：否则 `bds ready` 取最高优先级就绪任务；列表为空则汇报被阻塞的任务及原因后停止；
+        3. **认领并评估**：`bds update <id> --status in_progress` 后 `bds show <id>` 读完整需求，体量过大先拆分；
+        4. **验证并关闭**：编译/测试通过后立即 `bds close <id> --reason "完成内容与测试结果"`；
+        5. **暂存并汇报**：`git add` 本次改动，汇报任务 ID 与改动摘要，然后停下等待用户确认。
+
+        ### 2. 任务体量评估与自动拆分
+
+        认领或执行任何 `feature` / `task` 类型的任务时，若出现以下任一情况，**严禁在单个任务里硬做完**，必须立即拆分：
+
+        1. **上下文消耗预警**：单个任务无法在一次干净的会话（Context Window）内完成并验证测试。
+        2. **发现隐藏依赖**：实现过程中发现了未预料到的前置重构或独立子需求。
+
+        **拆分执行步骤：**
+
+        - **开工前发现过大**：
+          1. 升级为史诗：`bds update <当前ID> --type epic`
+          2. 建最小可测子任务：`bds create "子任务标题" --parent <当前ID> --type task`
+          3. 建立先后依赖（如有）：`bds dep add <子任务2> <子任务1>`
+          4. 重新 `bds ready` 领取第一个无阻塞子任务，不要停留在原史诗上
+        - **开发到一半发现太大**：保留当前任务完成已写部分，把剩余需求拆为新任务（`bds create "标题"`），
+          并用 `bds dep add <新ID> <当前ID> --type discovered-from` 标记来源，随后照常验证并
+          `bds close <当前ID>` 关闭当前部分。
+
+        ### 任务（Issues）
+
+        | 命令 | 用途 |
         | --- | --- |
-        | `bds create "title" -t bug -p 1 -d "details"` | new issue (`-t` type, `-p` priority, `-d` description) |
-        | `bds create "subtask" --parent <id>` | hierarchical child (`<parent>.1`) |
-        | `bds list [--status=open] [--type=task] [--label=x] [--limit=0]` | filter and list |
-        | `bds show <id> [--long]` | full detail with dependencies |
-        | `bds search "<text>"` | match id, title or description |
-        | `bds update <id> --status|--priority|--assignee|--notes|--append-notes|--add-label|--remove-label` | edit fields |
-        | `bds close <id> --reason "..."` / `bds reopen <id>` | close or reopen |
-        | `bds defer <id> --until tomorrow` / `bds undefer <id>` | park work |
-        | `bds delete <id>` | remove an issue and its references |
+        | `bds create "标题" -t bug -p 1 -d "详情"` | 新建任务（`-t` 类型、`-p` 优先级、`-d` 描述） |
+        | `bds create "子任务" --parent <id>` | 建层级子任务（ID 为 `<parent>.n`） |
+        | `bds list [--status=open] [--type=task] [--label=x] [--limit=0]` | 过滤并列出 |
+        | `bds show <id> [--long]` | 查看详情与依赖 |
+        | `bds search "<文本>"` | 按 ID、标题或描述搜索 |
+        | `bds update <id> --status ... --priority ... --assignee ... --notes ...` | 编辑字段 |
+        | `bds close <id> --reason "..."` / `bds reopen <id>` | 关闭或重开 |
+        | `bds defer <id> --until tomorrow` / `bds undefer <id>` | 挂起或恢复 |
+        | `bds delete <id>` | 删除任务及其引用 |
 
-        ### Dependencies
+        ### 依赖（Dependencies）
 
-        - `bds dep add <blocked-id> <blocker-id>` - the first issue waits for the second
-        - `bds dep list <id> [--direction=up]`, `bds dep tree <id>`, `bds dep cycles`
-        - `bds ready` hides blocked work; `bds blocked` lists it
-        - types: `blocks` (default), `parent-child`, `related`, `discovered-from`, `tracks`, ...
+        - `bds dep add <被阻塞ID> <阻塞ID>` - 前者等待后者完成
+        - `bds dep list <id> [--direction=up]`、`bds dep tree <id>`、`bds dep cycles`
+        - `bds ready` 隐藏被阻塞的任务，`bds blocked` 列出它们
+        - 依赖类型：`blocks`（默认）、`parent-child`、`related`、`discovered-from`、`tracks` 等
 
-        ### Reporting
+        ### 统计
 
-        - `bds status` - totals per status plus ready count
-        - `bds count --by-status|--by-priority|--by-type|--by-assignee|--by-label`
-        - `bds history <id>` - recorded revisions
+        - `bds status` - 各状态数量与可执行任务数
+        - `bds count --by-status` / `--by-priority` / `--by-type` / `--by-assignee` / `--by-label`
+        - `bds history <id>` - 变更记录
 
-        ### Priorities and statuses
+        ### 优先级与状态
 
-        - Priority: `0` critical, `1` high, `2` medium (default), `3` low, `4` backlog
-        - Status: `open`, `in_progress`, `blocked`, `deferred`, `closed`
-        - Types: `bug`, `feature`, `task`, `epic`, `chore`, `decision`, `spike`, `story`, `milestone`
+        - 优先级：`0` 紧急（最高）、`1` 高、`2` 中（默认）、`3` 低、`4` backlog
+        - 状态：`open`、`in_progress`、`blocked`、`deferred`、`closed`
+        - 类型：`bug`、`feature`、`task`、`epic`、`chore`、`decision`、`spike`、`story`、`milestone`
 
-        ### Going deeper
+        ## Git 约定（只暂存，不提交）
 
-        `bds prime` prints live workspace context (ready work, counts, commands);
-        `bds <command> --help` documents every flag; `bds context --json` exposes the
-        backend in machine-readable form.
+        - **允许**：`git status`、`git diff`、`git add <文件>`，把完成或阶段性的改动放进暂存区供用户查看。
+        - **禁止**：除非用户在当前这一轮明确要求，否则**绝不**执行 `git commit`、`git push`，也不改写历史。
+        - **先确认**：`git reset --hard`、`git checkout -- .`、`git clean`、`bds delete` 等破坏性操作，
+          先说明影响再等用户同意。
+
+        ## 每个任务的收尾清单
+
+        1. **补齐任务单**：发现的遗留问题或新需求用 `bds create` 建单，并用 `discovered-from` 关联当前任务。
+        2. **跑质量门禁**：代码有改动就跑构建、测试与静态检查，全部通过才关闭。
+        3. **必须关闭**：`bds close <id> --reason "完成了什么、通过了什么测试"`，不要留在 `in_progress`。
+        4. **暂存改动**：`git add` 本次涉及的文件。
+        5. **汇报并停下**：任务 ID、暂存文件、验证结果、下一个 `bds ready` 预览，然后等待用户。
+
+        ## 深入
+
+        `bds prime` 输出实时工作区上下文（可执行任务、统计、命令）；
+        `bds <command> --help` 说明每个参数；`bds context --json` 提供机器可读的后端信息。
 
         """ + "\n" + EndMarker + "\n";
 
@@ -136,13 +271,14 @@ public static class AgentInstructions
         var text = """
 # 任务追踪与依赖管理规范 (BeadSharp / bds)
 
-本项目使用本地 SQLite 版的 `bds`（BeadSharp）管理开发任务与依赖关系，状态目录是 `.bdsharp/`
-（不要手工编辑其中的文件，也不要使用 bd 的 `.beads/`）。在执行任何编码工作前，请严格遵循以下流程：
+本项目用 `bds`（BeadSharp）管理开发任务与依赖。数据位置取决于运行模式：本地模式是 `.bdsharp/bdsharp.db`（SQLite，
+`issues.jsonl` 为导出副本）；远程模式数据在服务器上，本地 `.bdsharp/` 只有 `config.yaml` 等连接设置，
+没有 `bdsharp.db`（不要手工编辑这些文件，也不要使用 bd 的 `.beads/`）。在执行任何编码工作前，请严格遵循以下流程：
 
 1. **查阅待办**：开始新会话或接手需求时，先在终端运行 `bds ready` 查看当前无阻塞的可执行任务，或运行 `bds list` 了解整体进度。
 2. **拆分与建单**：遇到复杂多步骤需求时，先用 `bds create "任务标题" --type task --priority 1` 创建任务，并用 `bds dep add <子任务ID> <前置任务ID>` 绑定依赖关系。
 3. **状态流转**：开始修改代码前，执行 `bds update <ID> --status in_progress` 认领任务；完成编码并验证通过后，立即执行 `bds close <ID> --reason "完成说明"` 关闭任务。
-4. **同步导出**：每次阶段性结束或准备提交 Git 前，运行 `bds sync --flush-only` 确保数据已刷新到 `.bdsharp/issues.jsonl`。
+4. **同步导出**：每次阶段性结束或准备提交 Git 前，运行 `bds sync --flush-only` 导出 `.bdsharp/issues.jsonl`（远程模式只是本地导出，不写回服务器）。
 
 补充约定：
 

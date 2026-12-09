@@ -55,6 +55,61 @@ public sealed class Workspace
     /// <summary>Settings stored in config.yaml because they are read before the database is opened.</summary>
     public static readonly string[] FileKeys = ["server", "api-key", "project", "user", "password", "agents-file"];
 
+    /// <summary>True for keys that live in config.yaml, so they can be read and written without a connection.</summary>
+    public static bool IsFileKey(string key) => FileKeys.Contains(key, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Reads a config.yaml key; no database or server access is involved.</summary>
+    public string? GetFileValue(string key) => key.ToLowerInvariant() switch
+    {
+        "server" => ServerUrl,
+        "api-key" => ApiKey,
+        "user" => UserName,
+        "password" => Password,
+        "agents-file" => AgentsFile,
+        _ => ProjectName
+    };
+
+    /// <summary>
+    /// Writes a config.yaml key and persists it. Credentials embedded in a server URL are folded into
+    /// <see cref="UserName"/>/<see cref="Password"/>, so switching modes with one command works.
+    /// </summary>
+    public void SetFileValue(string key, string? value)
+    {
+        switch (key.ToLowerInvariant())
+        {
+            case "server":
+                ServerUrl = string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+                if (ServerUrl is not null)
+                {
+                    var (url, user, password) = Storage.Remote.RemoteStore.SplitCredentials(ServerUrl);
+                    ServerUrl = url;
+                    if (!string.IsNullOrWhiteSpace(user)) UserName = user;
+                    if (!string.IsNullOrEmpty(password)) Password = password;
+                }
+                break;
+            case "api-key":
+                ApiKey = string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+                break;
+            case "user":
+                UserName = string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+                break;
+            case "password":
+                Password = string.IsNullOrEmpty(value) ? null : value;
+                break;
+            case "agents-file":
+                AgentsFile = string.IsNullOrWhiteSpace(value)
+                    ? Agents.AgentInstructions.DefaultFileName
+                    : Agents.AgentInstructions.NormalizeRelativePath(value!);
+                break;
+            default:
+                ProjectName = string.IsNullOrWhiteSpace(value)
+                    ? BeadsIds.SanitizeProject(Path.GetFileName(Root))
+                    : BeadsIds.SanitizeProject(value!);
+                break;
+        }
+        SaveConnectionSettings();
+    }
+
     public static Workspace? Find(string? startDirectory = null, string? databaseOverride = null)
     {
         var envDir = Environment.GetEnvironmentVariable(EnvDir);

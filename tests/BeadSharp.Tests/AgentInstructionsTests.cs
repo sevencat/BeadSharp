@@ -108,6 +108,15 @@ public class AgentInstructionsTests : IDisposable
         Assert.Contains("`bds prime`", text);
         Assert.Contains("`bds sync --flush-only`", text);
         Assert.Contains(".bdsharp/", text);
+        Assert.Contains("快捷执行指令", text);
+        Assert.Contains("## Git 约定（只暂存，不提交）", text);
+        Assert.Contains("`git add`", text);
+        Assert.Contains("## 非交互式命令", text);
+        Assert.Contains("上下文消耗预警", text);
+        Assert.Contains("发现隐藏依赖", text);
+        Assert.Contains("--type discovered-from", text);
+        Assert.Contains("远程模式", text);
+        Assert.Contains("没有 `bdsharp.db`", text);
         Assert.DoesNotContain(".beads/", text);
     }
 
@@ -116,9 +125,11 @@ public class AgentInstructionsTests : IDisposable
     {
         var text = AgentInstructions.Full();
 
-        Assert.Contains("### Dependencies", text);
-        Assert.Contains("bds dep add <blocked-id> <blocker-id>", text);
-        Assert.Contains("Priority: `0` critical", text);
+        Assert.Contains("### 依赖（Dependencies）", text);
+        Assert.Contains("bds dep add <被阻塞ID> <阻塞ID>", text);
+        Assert.Contains("`0` 紧急（最高）", text);
+        Assert.Contains("## Git 约定（只暂存，不提交）", text);
+        Assert.Contains("## 每个任务的收尾清单", text);
         Assert.Contains(AgentInstructions.EndMarker, text);
     }
 

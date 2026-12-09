@@ -205,6 +205,107 @@ readable before a connection exists); everything else lives in the database. `bd
 Without any `--user` the server is open (single-user dev mode) and prints a warning; `--api-key` still works as an
 optional service token for scripts.
 
+## Switching between local and remote mode
+
+A workspace is remote exactly when `.bdsharp/config.yaml` has a `server:` key; remove that key and the same
+directory is local again. The two modes use separate stores, so switching never moves, merges or deletes data:
+while remote, an existing `.bdsharp/bdsharp.db` is simply left alone, and switching back picks it up as it was.
+`bds context` shows which side is active (`backend: sqlite` vs `backend: server`).
+
+### Local → remote
+
+```bash
+# start the server somewhere reachable
+bds-server --root D:/work --port 8787 --user alice:s3cret
+
+# point the workspace at it; credentials in the URL are split into user/password
+bds config set server http://alice:s3cret@127.0.0.1:8787
+bds config set project myrepo        # optional; defaults to the directory name
+bds context                          # backend: server
+```
+
+On an existing workspace, `bds init --server http://alice:s3cret@127.0.0.1:8787 --project myrepo` does the same in
+one step: it reuses `.bdsharp/`, keeps `bdsharp.db` on disk and rewrites `config.yaml`.
+
+Put the credentials in the `server` value, or set `user` and `password` **before** `server`: every command in remote
+mode opens the connection first, so a `server` without valid credentials leaves the workspace unusable until they
+are supplied.
+
+### Remote → local
+
+```bash
+bds config unset server
+bds config unset user        # optional cleanup; unused while no server is configured
+bds config unset password
+bds context                  # backend: sqlite
+```
+
+Only `.bdsharp/config.yaml` changes. `bdsharp.db`, `issues.jsonl` and `metadata.json` stay where they are, so the
+local database you had before the switch is exactly what you get back.
+
+### Moving issues across
+
+```bash
+bds export -o remote.jsonl   # while remote
+bds config unset server      # back to local
+bds import remote.jsonl      # merges into bdsharp.db
+```
+
+`export`/`import` speak JSONL, so the same file also feeds `bd import` if you ever migrate the other way.
+
+### When the server is down or the password is wrong
+
+Connection keys (`server`, `api-key`, `project`, `user`, `password`) are read from and written to
+`.bdsharp/config.yaml` directly, so `bds config get|set|unset|list` keep working with the server unreachable —
+that is how a broken workspace is pointed back at its local database. Every other command fails with
+`authentication required` until the credentials are right. As a last resort, delete the `server:` line from
+`.bdsharp/config.yaml` by hand.
+
+Environment variables win over `config.yaml`: if `BEADS_SERVER` is exported, `bds config unset server` will not
+bring the workspace back to local — unset the variable too.
+
+## bds server admin (`/ui`)
+
+`bds-server` ships a browser console built with Vue 3 + Quasar: task tree on the left, the selected issue on the
+right (description, change history, design, acceptance criteria, parent, dependencies, comments) plus create /
+close / reopen / archive / delete. It is **one gzip'd `index.html` embedded in the assembly** — nothing to copy next
+to `bds-server.exe`, no static file directory, no separate process.
+
+```bash
+bds-server --root D:/work --port 8787 --user alice:s3cret
+# then open http://127.0.0.1:8787/ui  (http://127.0.0.1:8787/ redirects there)
+```
+
+**Login uses the same accounts as the CLI.** The page posts the username/password once to `POST /v1/session`, which
+verifies them against `users.json` (the same PBKDF2 store `bds-server --user` writes) and answers with an
+HMAC-signed `bds_session` cookie (`HttpOnly`, `SameSite=Lax`, 12 h). The password never reaches the browser's
+storage, and HTTP Basic / `X-Api-Key` keep working for `bds` and scripts. The cookie is signed with a per-process
+key, so restarting `bds-server` logs everyone out.
+
+- Without any `--user`, the server is open (single-user dev mode) exactly as before: no login form is shown.
+- An account's project allow-list applies to the console too — it only lists and resolves the projects that account
+  may use.
+- Everything the console does is a normal store write, so `bds` sees the change immediately (and `events`/`history`
+  stay consistent); it never touches `.bdsharp/` directly.
+- Endpoints behind the cookie: `GET/POST/DELETE /v1/session`, `GET /v1/ui/projects`, `GET /v1/ui/board`,
+  `GET /v1/ui/issue/{id}`, `POST /v1/ui/issues`, `POST /v1/ui/issue/{id}/comment|close|reopen|archive`,
+  `DELETE /v1/ui/issue/{id}`.
+
+### Building the page
+
+The console lives in `src/BeadSharp.Server/ui` (Vite + Quasar, single-file output):
+
+```bash
+cd src/BeadSharp.Server/ui
+npm install
+npm run build      # vite build + gzip -> ../WebUI/index.html.gz (embedded by the csproj)
+```
+
+`dotnet build src/BeadSharp.Server` picks up `WebUI/index.html.gz` through an `EmbeddedResource` entry
+(`BeadSharp.Server.WebUI.index.html.gz`); when the file is missing the server still runs and `/ui` answers 404 with
+a hint to run the build. For live development, `npm run dev` serves the page on port 5181 and proxies `/v1` to a
+running `bds-server` (`BDS_BACKEND`, default `http://127.0.0.1:8787`).
+
 ## VSCode integration (Beads Dashboard — Kanban & Roadmap)
 
 The extension shells out to `bd` and reads only `--json` output, so point it at BeadSharp:
@@ -244,6 +345,9 @@ One SQLite database per workspace, WAL mode, `BEGIN IMMEDIATE` for writes. Layou
     issues.jsonl     export written by `sync --flush-only`
     last-touched     rewritten on every write so editors know to refresh
 ```
+
+In remote mode there is no local `bdsharp.db`: the database lives on the `bds-server`, and `.bdsharp/` keeps only
+`config.yaml`, `metadata.json` and the `issues.jsonl` written by `sync --flush-only`.
 
 | Table | Purpose |
 | --- | --- |

@@ -145,6 +145,7 @@ public class CodeBuddyRuleTests : IDisposable
         Assert.Contains("`bds`", text);
         Assert.Contains(".bdsharp/issues.jsonl", text);
         Assert.Contains("bds sync --flush-only", text);
+        Assert.Contains("没有 `bdsharp.db`", text);
         Assert.Contains(AgentInstructions.EndMarker, text);
     }
 

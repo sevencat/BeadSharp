@@ -124,6 +124,22 @@ public sealed class ProjectRegistry : IDisposable
         }
     }
 
+    /// <summary>Workspace (config.yaml + metadata) that owns the project database.</summary>
+    public Workspace GetWorkspace(string project)
+    {
+        string path;
+        lock (_gate)
+        {
+            if (!_projects.TryGetValue(project, out path!))
+                throw new BeadException($"unknown project '{project}'", 1, "no_project");
+        }
+
+        var beadsDir = Path.GetDirectoryName(path);
+        if (string.IsNullOrEmpty(beadsDir))
+            throw new BeadException($"project '{project}' has no workspace directory", 1, "no_project");
+        return Workspace.FromBeadsDir(beadsDir);
+    }
+
     public void Dispose()
     {
         lock (_gate)
@@ -193,6 +209,30 @@ public sealed class ServerAuthorizer
         user = name;
         return true;
     }
+
+    /// <summary>Header credentials first (CLI), then the web-UI session cookie.</summary>
+    public bool TryAuthenticate(HttpContext context, SessionTokens sessions, out string user)
+    {
+        context.Request.Headers.TryGetValue("Authorization", out var authorization);
+        context.Request.Headers.TryGetValue("X-Api-Key", out var apiKey);
+        if (TryAuthenticate(authorization.ToString(), apiKey.ToString(), out user)) return true;
+
+        user = "anonymous";
+        if (IsOpen) return true;
+        if (!sessions.TryValidate(context.Request.Cookies[SessionTokens.CookieName], DateTimeOffset.UtcNow, out var name))
+        {
+            return false;
+        }
+
+        // The account may have been removed since the cookie was issued.
+        if (!_users.Users.Any(record => record.UserName.Equals(name, StringComparison.OrdinalIgnoreCase)))
+        {
+            return false;
+        }
+
+        user = name;
+        return true;
+    }
 }
 
 public static class Program
@@ -233,12 +273,11 @@ public static class Program
         var app = builder.Build();
         var registry = new ProjectRegistry(options.Root, options.Databases, options.AllowCreate);
         var authorizer = new ServerAuthorizer(users, options.ApiKey ?? Environment.GetEnvironmentVariable("BEADS_API_KEY"));
+        var sessions = new SessionTokens();
 
         int? Authorize(HttpContext context, out string user)
         {
-            context.Request.Headers.TryGetValue("Authorization", out var authorization);
-            context.Request.Headers.TryGetValue("X-Api-Key", out var apiKey);
-            if (authorizer.TryAuthenticate(authorization.ToString(), apiKey.ToString(), out user)) return null;
+            if (authorizer.TryAuthenticate(context, sessions, out user)) return null;
             context.Response.Headers.WWWAuthenticate = "Basic realm=\"bds-server\"";
             return 401;
         }
@@ -356,9 +395,12 @@ public static class Program
             return Results.Text(JsonSerializer.Serialize(payload, BeadJsonContext.Default.DictionaryStringString), "application/json");
         });
 
+        WebUi.Map(app, registry, users, authorizer, sessions);
+
         Console.WriteLine($"bds-server {BeadVersion.SemVer} listening on {options.Url}");
         Console.WriteLine($"  root:  {registry.Root}");
         Console.WriteLine($"  users: {users.Count} ({users.Path})");
+        Console.WriteLine($"  ui:    {options.Url.TrimEnd('/')}{WebUi.Route}");
         if (authorizer.IsOpen)
         {
             Console.Error.WriteLine("warning: no users configured - every request is accepted (use --user name:password)");
@@ -418,6 +460,7 @@ Endpoints:
   GET  /v1/context      Server identity, authenticated user, visible projects
   GET  /v1/projects     Project name -> database path (filtered by account)
   POST /v1/rpc          Single RPC entry point (Authorization: Basic, X-BeadSharp-Project)
+  GET  /ui              Web console (same accounts; logs in via POST /v1/session)
 """;
 
     public static ServerOptions Parse(string[] args)
