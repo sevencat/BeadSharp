@@ -279,7 +279,7 @@ Server flags:
 | Flag | Meaning |
 | --- | --- |
 | `--root <dir>` | Directory holding projects (each subdir with `.bdsharp/`) |
-| `--port` / `--host` / `--url` | Listen address (default `http://127.0.0.1:8787`) |
+| `--port` / `--host` / `--url` | Listen address (default `http://127.0.0.1:8787`); `--host '*'` or `0.0.0.0` binds every interface, `--url http://*:8787` sets both at once |
 | `--db name=path` | Register an explicit project database (repeatable) |
 | `--user name:password[:p1,p2]` | Create or reset an account; optional project list limits it |
 | `--remove-user <name>` | Delete an account |
@@ -732,7 +732,7 @@ bds-server --root D:/work --port 8787 --user alice:s3cret
 | 参数 | 含义 |
 | --- | --- |
 | `--root <目录>` | 存放项目的目录（其下每个子目录含 `.bdsharp/`） |
-| `--port` / `--host` / `--url` | 监听地址（默认 `http://127.0.0.1:8787`） |
+| `--port` / `--host` / `--url` | 监听地址（默认 `http://127.0.0.1:8787`）；`--host '*'` 或 `0.0.0.0` 监听所有网卡，`--url http://*:8787` 一次指定两者 |
 | `--db 名字=路径` | 显式登记项目数据库（可重复） |
 | `--user 账号:密码[:项目1,项目2]` | 创建或重置账号；可选的项目列表限定其可见范围 |
 | `--remove-user <账号>` | 删除账号 |

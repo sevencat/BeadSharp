@@ -400,7 +400,12 @@ public static class Program
         Console.WriteLine($"bds-server {BeadVersion.SemVer} listening on {options.Url}");
         Console.WriteLine($"  root:  {registry.Root}");
         Console.WriteLine($"  users: {users.Count} ({users.Path})");
-        Console.WriteLine($"  ui:    {options.Url.TrimEnd('/')}{WebUi.Route}");
+        Console.WriteLine($"  ui:    {options.DisplayUrl}{WebUi.Route}");
+        if (options.ListensOnAllInterfaces)
+        {
+            Console.WriteLine("  note:  listening on every interface; reachable from the LAN as http://<host-ip>:" +
+                              $"{options.Port}{WebUi.Route}");
+        }
         if (authorizer.IsOpen)
         {
             Console.Error.WriteLine("warning: no users configured - every request is accepted (use --user name:password)");
@@ -431,6 +436,44 @@ public sealed class ServerOptions
     public List<(string User, string Password, List<string> Projects)> NewUsers { get; } = new();
     public List<string> RemovedUsers { get; } = new();
 
+    /// <summary>
+    /// The listen URL rewritten for humans: a wildcard host (<c>*</c>, <c>+</c>, <c>0.0.0.0</c>, <c>[::]</c>)
+    /// cannot be typed into a browser, so the startup banner shows <c>localhost</c> instead.
+    /// </summary>
+    public string DisplayUrl
+    {
+        get
+        {
+            var url = Url.TrimEnd('/');
+            foreach (var wildcard in new[] { "://*", "://+", "://0.0.0.0", "://[::]", "://::" })
+            {
+                if (url.StartsWith("http" + wildcard, StringComparison.OrdinalIgnoreCase))
+                {
+                    return "http" + "://localhost" + url[("http" + wildcard).Length..];
+                }
+            }
+            return url;
+        }
+    }
+
+    /// <summary>True when the listen URL binds every interface (a wildcard host).</summary>
+    public bool ListensOnAllInterfaces =>
+        Url.Contains("://*", StringComparison.Ordinal) ||
+        Url.Contains("://+", StringComparison.Ordinal) ||
+        Url.Contains("://0.0.0.0", StringComparison.Ordinal) ||
+        Url.Contains("://[::]", StringComparison.Ordinal);
+
+    /// <summary>The port part of <see cref="Url"/>, or 80 when it is not explicit.</summary>
+    public int Port
+    {
+        get
+        {
+            var text = Url.TrimEnd('/');
+            var colon = text.LastIndexOf(':');
+            return colon >= 0 && int.TryParse(text[(colon + 1)..], out var port) ? port : 80;
+        }
+    }
+
     public const string Usage = """
 bds-server - HTTP API for BeadSharp workspaces (AOT, SQLite backed)
 
@@ -440,8 +483,8 @@ Usage:
 Flags:
       --root <dir>         Directory holding projects (each subdir with .bdsharp/)
       --port <port>        Port to bind (default 8787)
-      --host <host>        Host to bind (default 127.0.0.1, use 0.0.0.0 for LAN)
-      --url <url>          Full listen URL (overrides --host/--port)
+      --host <host>        Host to bind: 127.0.0.1 (default), 0.0.0.0 or * for every interface
+      --url <url>          Full listen URL (overrides --host/--port), e.g. http://*:8787
       --db <name=path>     Register an explicit project database (repeatable)
       --user <name:pass>   Create or reset an account; add ':p1,p2' to limit its projects
       --remove-user <name> Delete an account

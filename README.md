@@ -205,6 +205,69 @@ readable before a connection exists); everything else lives in the database. `bd
 Without any `--user` the server is open (single-user dev mode) and prints a warning; `--api-key` still works as an
 optional service token for scripts.
 
+### Ports and listening address
+
+There is no config file for the port — the server binds whatever the command line says, in this order:
+
+1. `--url <url>` — the full listen address, overrides `--host`/`--port`:
+   `bds-server --root D:/work --url http://*:8787`
+2. `--port <port>` (and optionally `--host <host>`) — combined into `http://{host}:{port}`
+3. Neither given — `127.0.0.1:8787`
+
+```bash
+bds-server --root D:/work --port 8787 --user alice:s3cret   # loopback only (default host)
+bds-server --root D:/work --host '*' --port 8787            # every interface: *:8787
+bds-server --root D:/work --host 0.0.0.0 --port 8787        # same, IP form
+bds-server --root D:/work --url http://*:8787               # same, as one URL
+```
+
+To listen on `*:8787`, pass `--host '*'` (or `0.0.0.0`, or `--url http://*:8787`) — `*` and `+` are Kestrel
+wildcards and bind both IPv4 and IPv6 (`[::]:8787`). The startup banner keeps the literal listen URL and prints a
+browsable one next to it:
+
+```
+bds-server 0.1.0 listening on http://*:8787
+  root:  D:\work
+  users: 1 (D:\work\users.json)
+  ui:    http://localhost:8787/ui
+  note:  listening on every interface; reachable from the LAN as http://<host-ip>:8787/ui
+```
+
+Reaching it from another machine needs three things: the wildcard bind above, a firewall rule allowing inbound
+TCP 8787 (Windows asks the first time `bds-server` binds a non-loopback address), and credentials — `--user` must be
+present, because a server without accounts accepts every request from anyone who can reach the port. Windows may
+also prompt once for a private-network exception; allow it for the network the client sits on.
+
+```powershell
+# optional, when Windows did not add the rule automatically (admin shell)
+New-NetFirewallRule -DisplayName "bds-server 8787" -Direction Inbound -Protocol TCP -LocalPort 8787 -Action Allow
+```
+
+Clients then use the machine's LAN address instead of `127.0.0.1`:
+
+```bash
+bds list --server http://alice:s3cret@192.168.1.20:8787 --project myrepo
+```
+
+The URL is passed straight to Kestrel (`app.Run(options.Url)`), so `ASPNETCORE_URLS` does not apply. Clients never
+store a bare port; they store the whole URL — `--server http://host:port` for one call, the `server:` key in
+`.bdsharp/config.yaml` for a workspace, or `BEADS_SERVER` (which wins over both).
+
+### Where the accounts live
+
+Login credentials (CLI Basic auth and the web console share them) are in the server's users file,
+`<--root>/users.json` unless `--users-file` moves it. It holds only PBKDF2-SHA256 material, never the password:
+
+```json
+{"version":1,"users":[{"username":"alice","salt":"…","hash":"…","iterations":210000,"projects":["*"]}]}
+```
+
+`--user name:password` creates or resets an entry, `--remove-user name` deletes one, and removing every account puts
+the server back into open (no-login) mode. The web console never keeps the password either: it trades it once for an
+HMAC-signed `bds_session` cookie at `POST /v1/session`, and the signing key is per process, so restarting the server
+logs everyone out. Client-side copies of the credentials (`.bdsharp/config.yaml`) are the only place a clear password
+is ever written, and that file belongs to the client, not the server.
+
 ## Switching between local and remote mode
 
 A workspace is remote exactly when `.bdsharp/config.yaml` has a `server:` key; remove that key and the same
@@ -274,7 +337,14 @@ to `bds-server.exe`, no static file directory, no separate process.
 ```bash
 bds-server --root D:/work --port 8787 --user alice:s3cret
 # then open http://127.0.0.1:8787/ui  (http://127.0.0.1:8787/ redirects there)
+
+bds-server --root D:/work --host '*' --port 8787 --user alice:s3cret
+# every interface: open http://<host-ip>:8787/ui from any machine on the network
 ```
+
+The console rides on the same listener as the API — there is no second port to open. Whatever you pass to
+`--host`/`--port`/`--url` (see [Ports and listening address](#ports-and-listening-address)) is also where `/ui`
+lives; `*:8787` exposes the page to the LAN, `127.0.0.1:8787` keeps it local.
 
 **Login uses the same accounts as the CLI.** The page posts the username/password once to `POST /v1/session`, which
 verifies them against `users.json` (the same PBKDF2 store `bds-server --user` writes) and answers with an
@@ -304,7 +374,12 @@ npm run build      # vite build + gzip -> ../WebUI/index.html.gz (embedded by th
 `dotnet build src/BeadSharp.Server` picks up `WebUI/index.html.gz` through an `EmbeddedResource` entry
 (`BeadSharp.Server.WebUI.index.html.gz`); when the file is missing the server still runs and `/ui` answers 404 with
 a hint to run the build. For live development, `npm run dev` serves the page on port 5181 and proxies `/v1` to a
-running `bds-server` (`BDS_BACKEND`, default `http://127.0.0.1:8787`).
+running `bds-server` (`BDS_BACKEND`, default `http://127.0.0.1:8787`); point it elsewhere when the server listens on
+another port:
+
+```bash
+BDS_BACKEND=http://127.0.0.1:9000 npm run dev     # PowerShell: $env:BDS_BACKEND='http://127.0.0.1:9000'; npm run dev
+```
 
 ## VSCode integration (Beads Dashboard — Kanban & Roadmap)
 
