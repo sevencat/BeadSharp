@@ -260,8 +260,14 @@ Recipes: `agents` (AGENTS.md), `claude`, `gemini`, `copilot`, `cursor`, `windsur
 
 ## 8. Remote mode
 
-One server hosts many projects; each project is one `.bdsharp` directory under `--root` (scanned one level deep)
-or an explicit `--db name=path` entry. Unknown projects are created on demand unless `--no-create` is passed.
+One server hosts many projects, and every project lives in **one shared SQLite file**: `bds.db` under `--root`
+(override with `--db-file <path>`). Each table carries a `project` column, so two projects may use the same issue ids
+without colliding. A project keeps `<root>/<project>/.bdsharp/` for `config.yaml`, `metadata.json` and its
+`issues.jsonl` export, but no database of its own. Projects are discovered from those directories (scanned one level
+deep) and from the tenants already stored in `bds.db`, so removing a directory keeps the issues; unknown projects are
+created on demand unless `--no-create` is passed. `--db name=path` keeps a single project in its own file, and a
+project still holding an old `.bdsharp/bdsharp.db` is imported into the shared file on the next start (the old file is
+renamed `bdsharp.db.imported`).
 
 ```bash
 bds-server --root D:/work --port 8787 --user alice:s3cret
@@ -271,7 +277,7 @@ bds-server --root D:/work --port 8787 --user alice:s3cret
 | --- | --- |
 | `GET /health` | Liveness probe (`ok`) |
 | `GET /v1/context` | Server identity, authenticated user, auth mode, visible projects |
-| `GET /v1/projects` | Project name → database path (filtered by the account) |
+| `GET /v1/projects` | Project name → database path (filtered by the account; all share `bds.db`) |
 | `POST /v1/rpc` | Single RPC entry point used by the CLI |
 
 Server flags:
@@ -280,7 +286,8 @@ Server flags:
 | --- | --- |
 | `--root <dir>` | Directory holding projects (each subdir with `.bdsharp/`) |
 | `--port` / `--host` / `--url` | Listen address (default `http://127.0.0.1:8787`); `--host '*'` or `0.0.0.0` binds every interface, `--url http://*:8787` sets both at once |
-| `--db name=path` | Register an explicit project database (repeatable) |
+| `--db-file <path>` | Shared database for every project (default `<root>/bds.db`) |
+| `--db name=path` | Keep one project in its own database file (repeatable) |
 | `--user name:password[:p1,p2]` | Create or reset an account; optional project list limits it |
 | `--remove-user <name>` | Delete an account |
 | `--users-file <path>` | Credentials file (default `<root>/users.json`) |
@@ -713,8 +720,13 @@ recipe：`agents`（AGENTS.md）、`claude`、`gemini`、`copilot`、`cursor`、
 
 ## 8. 远程模式
 
-一个服务器可以托管任意多个项目：`--root` 下（只扫描一层）每个含 `.bdsharp/` 的目录就是一个项目，也可以用
-`--db 名字=路径` 显式登记。未加 `--no-create` 时，访问不存在的项目会在服务端按需创建。
+一个服务器可以托管任意多个项目，而**所有项目共用同一个 SQLite 文件**：`--root` 下的 `bds.db`（可用
+`--db-file <路径>` 改位置）。每张表都带 `project` 列，因此两个项目即使用相同的 issue id 也不会互相覆盖。
+项目仍然拥有 `<root>/<项目>/.bdsharp/` 目录存放 `config.yaml`、`metadata.json` 与 `issues.jsonl` 导出，
+但不再有自己的数据库文件。项目既从这些目录（只扫描一层）发现，也从 `bds.db` 里已存在的租户发现，所以删掉目录
+不会丢数据；未加 `--no-create` 时，访问不存在的项目会在服务端按需创建。`--db 名字=路径` 用于把单个项目留在
+自己的文件里；仍残留旧 `.bdsharp/bdsharp.db` 的项目会在下次启动时并入共享库（旧文件改名为
+`bdsharp.db.imported`）。
 
 ```bash
 bds-server --root D:/work --port 8787 --user alice:s3cret
@@ -724,7 +736,7 @@ bds-server --root D:/work --port 8787 --user alice:s3cret
 | --- | --- |
 | `GET /health` | 存活探测（返回 `ok`） |
 | `GET /v1/context` | 服务器身份、当前登录账号、鉴权模式、可见项目 |
-| `GET /v1/projects` | 项目名 → 数据库路径（按账号过滤） |
+| `GET /v1/projects` | 项目名 → 数据库路径（按账号过滤；所有项目共享 `bds.db`） |
 | `POST /v1/rpc` | CLI 使用的唯一 RPC 入口 |
 
 服务端参数：
@@ -733,7 +745,8 @@ bds-server --root D:/work --port 8787 --user alice:s3cret
 | --- | --- |
 | `--root <目录>` | 存放项目的目录（其下每个子目录含 `.bdsharp/`） |
 | `--port` / `--host` / `--url` | 监听地址（默认 `http://127.0.0.1:8787`）；`--host '*'` 或 `0.0.0.0` 监听所有网卡，`--url http://*:8787` 一次指定两者 |
-| `--db 名字=路径` | 显式登记项目数据库（可重复） |
+| `--db-file <路径>` | 所有项目共用的数据库（默认 `<root>/bds.db`） |
+| `--db 名字=路径` | 让单个项目留在自己的数据库文件里（可重复） |
 | `--user 账号:密码[:项目1,项目2]` | 创建或重置账号；可选的项目列表限定其可见范围 |
 | `--remove-user <账号>` | 删除账号 |
 | `--users-file <路径>` | 凭据文件（默认 `<root>/users.json`） |

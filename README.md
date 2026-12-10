@@ -162,9 +162,14 @@ Endpoints: `GET /health`, `GET /v1/context` (server identity, authenticated user
 `GET /v1/projects` (name → database path, filtered by the account), `POST /v1/rpc` (the only endpoint the CLI uses,
 `Authorization: Basic` + `X-BeadSharp-Project`).
 
-One `bds-server` can host any number of projects: each project is one `.bdsharp` directory under `--root`
-(scanned one level deep), or an explicit `--db name=path` entry. Unknown projects are created on demand unless
-`--no-create` is given.
+One `bds-server` can host any number of projects, and **all of them share one SQLite file**, `bds.db` under
+`--root` (override with `--db-file <path>`): every table carries a `project` column, so two projects may even use the
+same issue ids without colliding. A project still owns `<root>/<project>/.bdsharp/` for its `config.yaml`,
+`metadata.json` and the `issues.jsonl` export, but no database of its own. Projects are discovered from that
+directory (scanned one level deep) and from the tenants already present in `bds.db`, so deleting a project directory
+does not lose its issues; unknown projects are created on demand unless `--no-create` is given. `--db name=path`
+keeps one project in a file of its own, and a project that still has an old `.bdsharp/bdsharp.db` is folded into the
+shared file on the next start (the old file is renamed `bdsharp.db.imported`).
 
 Start it with accounts:
 
@@ -228,6 +233,7 @@ browsable one next to it:
 ```
 bds-server 0.1.0 listening on http://*:8787
   root:  D:\work
+  db:    D:\work\bds.db
   users: 1 (D:\work\users.json)
   ui:    http://localhost:8787/ui
   note:  listening on every interface; reachable from the LAN as http://<host-ip>:8787/ui

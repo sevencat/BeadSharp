@@ -94,7 +94,9 @@ dotnet test tests/BeadSharp.Tests
 - 本地模式下工作区状态在 `.bdsharp/`（`bdsharp.db`、`config.yaml`、`metadata.json`、`issues.jsonl`）；
   远程模式（`--server`）没有本地 `bdsharp.db`，该目录只保留连接设置与导出文件，任务数据在服务器上。
   BeadSharp 绝不能创建、读取或写入 bd 的 `.beads/` 目录；目录名由 `Workspace.DirectoryName` 决定。
-- 远程模式：一个 `bds-server` 托管多个项目（每个项目是 `--root` 下的一个 `.bdsharp/`，按需创建）。
+- 远程模式：一个 `bds-server` 托管多个项目，**所有项目共用 `--root` 下的一个 `bds.db`**（`--db-file` 可改），
+  靠各表的 `project` 列做租户隔离；每个项目只保留 `<root>/<项目>/.bdsharp/` 放 config.yaml 与 issues.jsonl，
+  不再有自己的数据库文件（`--db 名字=路径` 是个别项目保留独立文件的出口，旧库启动时自动并入）。
   账号在 `src/BeadSharp.Core/Auth/UserStore.cs`（`users.json` 里存 PBKDF2-SHA256）；客户端用 HTTP Basic
   认证，所以 `--server http://user:pass@host` 照常可用。客户端设置（`server`、`project`、`user`、
   `password`）必须在数据库打开前读取，因此放在 `config.yaml`。

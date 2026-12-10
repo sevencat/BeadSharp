@@ -77,28 +77,10 @@ internal sealed class CliEnv : IDisposable
         return Environment.UserName;
     }
 
-    private static string? TryGitUser()
-    {
-        try
-        {
-            var startInfo = new System.Diagnostics.ProcessStartInfo("git", "config user.name")
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
-            using var process = System.Diagnostics.Process.Start(startInfo);
-            if (process is null) return null;
-            var output = process.StandardOutput.ReadToEnd().Trim();
-            process.WaitForExit(2000);
-            return string.IsNullOrWhiteSpace(output) ? null : output;
-        }
-        catch
-        {
-            return null;
-        }
-    }
+    private static string? TryGitUser() =>
+        // Reading .git/config keeps this off the process-start path: `git config user.name` costs
+        // ~100ms on Windows and used to run for every command, however small the workspace was.
+        Core.Support.GitConfig.TryGetUserName();
 
     public void EnsureWritable()
     {

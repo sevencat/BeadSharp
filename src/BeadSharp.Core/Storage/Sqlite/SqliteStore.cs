@@ -5,10 +5,18 @@ using BeadSharp.Core.Support;
 
 namespace BeadSharp.Core.Storage.Sqlite;
 
-/// <summary>Embedded SQLite store: one file under <c>.bdsharp/</c>.</summary>
+/// <summary>
+/// Embedded SQLite store bound to one project inside one database file.
+///
+/// The server keeps every project in a single <c>bds.db</c>; each store carries a
+/// <see cref="Project"/> name (the tenant) and scopes every statement to it, so two projects may
+/// hold the same issue id without seeing each other's rows. A local CLI workspace uses the single
+/// tenant <c>''</c> and keeps behaving like the old one-file-per-project layout.
+/// </summary>
 public sealed class SqliteStore : IStore
 {
     private readonly SqliteDatabase _db;
+    private readonly string _project;
     private readonly string _signalPath;
     private readonly object _signalGate = new();
     private DateTime _lastSignal = DateTime.MinValue;
@@ -20,13 +28,33 @@ public sealed class SqliteStore : IStore
     /// </summary>
     private static readonly TimeSpan SignalInterval = TimeSpan.FromMilliseconds(150);
 
-    public SqliteStore(string databasePath)
+    /// <param name="databasePath">The database file (shared by every project on a server).</param>
+    /// <param name="project">Tenant name; <c>''</c> for a single-project (local) workspace.</param>
+    /// <param name="signalDirectory">
+    /// Where <c>last-touched</c> is written. Defaults to the database's own directory; the server
+    /// points it at the project's <c>.bdsharp/</c> so editors watch the directory they already know.
+    /// </param>
+    public SqliteStore(string databasePath, string project = "", string? signalDirectory = null)
     {
-        _db = new SqliteDatabase(databasePath);
-        var directory = Path.GetDirectoryName(Path.GetFullPath(databasePath));
+        try
+        {
+            _db = new SqliteDatabase(databasePath);
+        }
+        catch (SqliteException ex)
+        {
+            // A file that is not SQLite at all fails while the connection sets its pragmas; report it
+            // the same way the schema probe reports a foreign database instead of leaking the driver.
+            throw NotSqlite(databasePath, ex);
+        }
+
+        _project = project ?? "";
+        var directory = signalDirectory ?? Path.GetDirectoryName(Path.GetFullPath(databasePath));
         _signalPath = Path.Combine(directory ?? ".", "last-touched");
         _db.AfterWrite = Touch;
     }
+
+    /// <summary>Tenant this store reads and writes. Empty for a plain local workspace.</summary>
+    public string Project => _project;
 
     /// <summary>
     /// Writes <c>.bdsharp/last-touched</c> so editors watching the directory know something changed.
@@ -59,8 +87,9 @@ public sealed class SqliteStore : IStore
 
     private const string BlockedExpr = """
 EXISTS (SELECT 1 FROM dependencies bd
-        JOIN issues bt ON bt.id = bd.depends_on_id
-        WHERE bd.issue_id = i.id
+        JOIN issues bt ON bt.project = bd.project AND bt.id = bd.depends_on_id
+        WHERE bd.project = i.project
+          AND bd.issue_id = i.id
           AND bd.type IN ('blocks','conditional-blocks','waits-for')
           AND bt.status <> 'closed')
 """;
@@ -72,7 +101,7 @@ SELECT i.id, i.title, i.description, i.design, i.acceptance_criteria, i.notes, i
        i.closed_by_session, i.due_at, i.defer_until, i.external_ref, i.source_system,
        i.metadata, i.pinned, i.is_template, i.ephemeral,
        (SELECT pd.depends_on_id FROM dependencies pd
-         WHERE pd.issue_id = i.id AND pd.type = 'parent-child' LIMIT 1) AS parent_id,
+         WHERE pd.project = i.project AND pd.issue_id = i.id AND pd.type = 'parent-child' LIMIT 1) AS parent_id,
 """ + BlockedExpr + " AS is_blocked\nFROM issues i\n";
 
     private const string DependencySelect =
@@ -80,14 +109,65 @@ SELECT i.id, i.title, i.description, i.design, i.acceptance_criteria, i.notes, i
 
     public void EnsureSchema()
     {
-        Probe(_db.Path);
+        var migrated = Migrations.Apply(_db);
+
+        // Fast path: a file we already wrote. Replaying the DDL costs a prepare per statement, and
+        // the version/meta writes below cost an fsync apiece — per invocation, on every `bds list`
+        // in a five-issue workspace. `user_version` is only set after the full DDL has run, so it
+        // is a valid "layout is complete" marker; the table check covers a hand-mangled file.
+        if (!migrated && UserVersion() == Schema.Version && HasTable("issues")) return;
+
+        RejectForeignFile();
         _db.Exec(Schema.Ddl);
-        if (GetMeta("schema_version") is null) SetMeta("schema_version", Schema.Version.ToString());
+        _db.Exec($"PRAGMA user_version = {Schema.Version}");
+        // A property of the file, not of a project: kept on the shared tenant row so every project
+        // sharing this database reads back the same value (see GetMeta's fallback).
+        _db.Execute(
+            "INSERT INTO meta(project, key, value) VALUES('', 'schema_version', ?) " +
+            "ON CONFLICT(project, key) DO UPDATE SET value = excluded.value",
+            Schema.Version.ToString());
     }
+
+    private long UserVersion()
+    {
+        try
+        {
+            return _db.ScalarLong("PRAGMA user_version") ?? 0;
+        }
+        catch (SqliteException ex)
+        {
+            throw NotSqlite(_db.Path, ex);
+        }
+    }
+
+    private bool HasTable(string table) =>
+        (_db.ScalarLong("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", table) ?? 0) != 0;
+
+    /// <summary>
+    /// Refuses to write into a file that already holds someone else's tables, using the connection
+    /// already open instead of <see cref="Probe"/>'s second one.
+    /// </summary>
+    private void RejectForeignFile()
+    {
+        var tables = _db.Query("SELECT name FROM sqlite_master WHERE type = 'table'", [], r => r.Str("name"));
+        if (tables.Count > 0 && !tables.Exists(t => t == "meta")) throw NotBeadSharp(_db.Path);
+    }
+
+    private static BeadException NotSqlite(string path, SqliteException ex) =>
+        new($"cannot read '{path}' as SQLite ({ex.Message}). Point BeadSharp at a different file with --db <path>.",
+            1, "foreign_database");
+
+    private static BeadException NotBeadSharp(string path) =>
+        new($"'{path}' exists but is not a BeadSharp database (no 'meta' table). " +
+            "Nothing was modified: use --db <path> to point at a separate file, or export the old data " +
+            "(bd export) and import it into a fresh workspace (bds import).",
+            1, "foreign_database");
 
     /// <summary>
     /// Read-only check that <paramref name="databasePath"/> is a BeadSharp database. Refuses to touch
     /// a foreign file (an existing bd/Dolt or arbitrary SQLite database) so nothing is silently modified.
+    /// Callers that go on to open the file should let <see cref="EnsureSchema"/> do this instead: it
+    /// runs the same check on the connection it already holds.
     /// </summary>
     public static void Probe(string databasePath)
     {
@@ -101,41 +181,46 @@ SELECT i.id, i.title, i.description, i.design, i.acceptance_criteria, i.notes, i
         }
         catch (SqliteException ex)
         {
-            throw new BeadException(
-                $"cannot read '{databasePath}' as SQLite ({ex.Message}). Point BeadSharp at a different file with --db <path>.",
-                1, "foreign_database");
+            throw NotSqlite(databasePath, ex);
         }
 
-        if (tables.Count > 0 && !tables.Exists(t => t == "meta"))
-        {
-            throw new BeadException(
-                $"'{databasePath}' exists but is not a BeadSharp database (no 'meta' table). " +
-                "Nothing was modified: use --db <path> to point at a separate file, or export the old data " +
-                "(bd export) and import it into a fresh workspace (bds import).",
-                1, "foreign_database");
-        }
+        if (tables.Count > 0 && !tables.Exists(t => t == "meta")) throw NotBeadSharp(databasePath);
     }
 
     // ----- meta / config -------------------------------------------------
 
-    public string? GetMeta(string key) =>
-        _db.ScalarString("SELECT value FROM meta WHERE key = ?", key);
+    /// <summary>
+    /// Reads a project key. <c>schema_version</c> describes the file rather than a project, so it
+    /// falls back to the shared tenant row when the project has no row of its own.
+    /// </summary>
+    public string? GetMeta(string key)
+    {
+        var value = _db.ScalarString("SELECT value FROM meta WHERE project = ? AND key = ?", _project, key);
+        if (value is not null || key != "schema_version") return value;
+        return _db.ScalarString("SELECT value FROM meta WHERE project = '' AND key = ?", key);
+    }
 
     public void SetMeta(string key, string value) =>
-        _db.Execute("INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key, value);
+        _db.Execute(
+            "INSERT INTO meta(project, key, value) VALUES(?, ?, ?) " +
+            "ON CONFLICT(project, key) DO UPDATE SET value = excluded.value",
+            _project, key, value);
 
     public string? GetConfig(string key) =>
-        _db.ScalarString("SELECT value FROM config WHERE key = ?", key);
+        _db.ScalarString("SELECT value FROM config WHERE project = ? AND key = ?", _project, key);
 
     public void SetConfig(string key, string value) =>
-        _db.Execute("INSERT INTO config(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key, value);
+        _db.Execute(
+            "INSERT INTO config(project, key, value) VALUES(?, ?, ?) " +
+            "ON CONFLICT(project, key) DO UPDATE SET value = excluded.value",
+            _project, key, value);
 
     public void RemoveConfig(string key) =>
-        _db.Execute("DELETE FROM config WHERE key = ?", key);
+        _db.Execute("DELETE FROM config WHERE project = ? AND key = ?", _project, key);
 
     public Dictionary<string, string> AllConfig()
     {
-        var rows = _db.Query("SELECT key, value FROM config ORDER BY key", [],
+        var rows = _db.Query("SELECT key, value FROM config WHERE project = ? ORDER BY key", [_project],
             r => new KeyValuePair<string, string>(r.Str("key"), r.Str("value")));
         var result = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var row in rows) result[row.Key] = row.Value;
@@ -188,12 +273,13 @@ SELECT i.id, i.title, i.description, i.design, i.acceptance_criteria, i.notes, i
     public void InsertIssue(Issue issue)
     {
         _db.Execute("""
-INSERT INTO issues (id, title, description, design, acceptance_criteria, notes, spec_id, status,
+INSERT INTO issues (project, id, title, description, design, acceptance_criteria, notes, spec_id, status,
                     priority, issue_type, assignee, owner, estimated_minutes, created_at, created_by,
                     updated_at, started_at, closed_at, close_reason, closed_by_session, due_at,
                     defer_until, external_ref, source_system, metadata, pinned, is_template, ephemeral)
-VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 """,
+            _project,
             issue.Id, issue.Title, issue.Description, issue.Design, issue.AcceptanceCriteria, issue.Notes,
             issue.SpecId, issue.Status, issue.Priority, issue.IssueType, issue.Assignee, issue.Owner,
             issue.EstimatedMinutes, issue.CreatedAt, issue.CreatedBy, issue.UpdatedAt, issue.StartedAt,
@@ -210,35 +296,36 @@ UPDATE issues SET title = ?, description = ?, design = ?, acceptance_criteria = 
                  updated_at = ?, started_at = ?, closed_at = ?, close_reason = ?, closed_by_session = ?,
                  due_at = ?, defer_until = ?, external_ref = ?, source_system = ?, metadata = ?,
                  pinned = ?, is_template = ?, ephemeral = ?
-WHERE id = ?
+WHERE project = ? AND id = ?
 """,
             issue.Title, issue.Description, issue.Design, issue.AcceptanceCriteria, issue.Notes, issue.SpecId,
             issue.Status, issue.Priority, issue.IssueType, issue.Assignee, issue.Owner, issue.EstimatedMinutes,
             issue.UpdatedAt, issue.StartedAt, issue.ClosedAt, issue.CloseReason, issue.ClosedBySession,
             issue.DueAt, issue.DeferUntil, issue.ExternalRef, issue.SourceSystem, MetadataText(issue.Metadata),
-            issue.Pinned, issue.IsTemplate, issue.Ephemeral, issue.Id);
+            issue.Pinned, issue.IsTemplate, issue.Ephemeral, _project, issue.Id);
     }
 
     public void DeleteIssue(string id)
     {
-        _db.Execute("DELETE FROM issues WHERE id = ?", id);
-        _db.Execute("DELETE FROM dependencies WHERE issue_id = ? OR depends_on_id = ?", id, id);
-        _db.Execute("DELETE FROM labels WHERE issue_id = ?", id);
-        _db.Execute("DELETE FROM comments WHERE issue_id = ?", id);
+        _db.Execute("DELETE FROM issues WHERE project = ? AND id = ?", _project, id);
+        _db.Execute("DELETE FROM dependencies WHERE project = ? AND (issue_id = ? OR depends_on_id = ?)",
+            _project, id, id);
+        _db.Execute("DELETE FROM labels WHERE project = ? AND issue_id = ?", _project, id);
+        _db.Execute("DELETE FROM comments WHERE project = ? AND issue_id = ?", _project, id);
     }
 
     public bool IssueExists(string id) =>
-        (_db.ScalarLong("SELECT 1 FROM issues WHERE id = ?", id) ?? 0) != 0;
+        (_db.ScalarLong("SELECT 1 FROM issues WHERE project = ? AND id = ?", _project, id) ?? 0) != 0;
 
     public List<string> AllIssueIds() =>
-        _db.Query("SELECT id FROM issues ORDER BY id", [], r => r.Str("id"));
+        _db.Query("SELECT id FROM issues WHERE project = ? ORDER BY id", [_project], r => r.Str("id"));
 
     // ----- dependencies --------------------------------------------------
 
     public List<Dependency> QueryDependencies(string? issueId = null, string? dependsOnId = null, string? type = null)
     {
-        var args = new List<object?>();
-        var conditions = new List<string>();
+        var args = new List<object?> { _project };
+        var conditions = new List<string> { "project = ?" };
         if (issueId is not null)
         {
             if (issueId.Contains(','))
@@ -264,8 +351,7 @@ WHERE id = ?
             args.Add(DepTypes.Normalize(type));
         }
 
-        var sql = DependencySelect;
-        if (conditions.Count > 0) sql += " WHERE " + string.Join(" AND ", conditions);
+        var sql = DependencySelect + " WHERE " + string.Join(" AND ", conditions);
         sql += " ORDER BY issue_id, depends_on_id";
         return _db.Query(sql, args.ToArray(), MapDependency);
     }
@@ -273,44 +359,51 @@ WHERE id = ?
     public void InsertDependency(Dependency dependency)
     {
         _db.Execute("""
-INSERT INTO dependencies (issue_id, depends_on_id, type, created_at, created_by, metadata)
-VALUES (?,?,?,?,?,?)
-ON CONFLICT(issue_id, depends_on_id, type) DO UPDATE SET created_at = excluded.created_at
+INSERT INTO dependencies (project, issue_id, depends_on_id, type, created_at, created_by, metadata)
+VALUES (?,?,?,?,?,?,?)
+ON CONFLICT(project, issue_id, depends_on_id, type) DO UPDATE SET created_at = excluded.created_at
 """,
-            dependency.IssueId, dependency.DependsOnId, dependency.Type, dependency.CreatedAt,
+            _project, dependency.IssueId, dependency.DependsOnId, dependency.Type, dependency.CreatedAt,
             dependency.CreatedBy, dependency.Metadata);
     }
 
     public int RemoveDependency(string issueId, string dependsOnId, string? type)
     {
         return type is null
-            ? _db.Execute("DELETE FROM dependencies WHERE issue_id = ? AND depends_on_id = ?", issueId, dependsOnId)
-            : _db.Execute("DELETE FROM dependencies WHERE issue_id = ? AND depends_on_id = ? AND type = ?",
-                issueId, dependsOnId, DepTypes.Normalize(type));
+            ? _db.Execute("DELETE FROM dependencies WHERE project = ? AND issue_id = ? AND depends_on_id = ?",
+                _project, issueId, dependsOnId)
+            : _db.Execute(
+                "DELETE FROM dependencies WHERE project = ? AND issue_id = ? AND depends_on_id = ? AND type = ?",
+                _project, issueId, dependsOnId, DepTypes.Normalize(type));
     }
 
     // ----- labels --------------------------------------------------------
 
     public List<string> GetLabels(string issueId) =>
-        _db.Query("SELECT label FROM labels WHERE issue_id = ? ORDER BY label", [issueId], r => r.Str("label"));
+        _db.Query("SELECT label FROM labels WHERE project = ? AND issue_id = ? ORDER BY label",
+            [_project, issueId], r => r.Str("label"));
 
     public void AddLabel(string issueId, string label) =>
-        _db.Execute("INSERT OR IGNORE INTO labels(issue_id, label) VALUES(?, ?)", issueId, label);
+        _db.Execute("INSERT OR IGNORE INTO labels(project, issue_id, label) VALUES(?, ?, ?)",
+            _project, issueId, label);
 
     public int RemoveLabel(string issueId, string label) =>
-        _db.Execute("DELETE FROM labels WHERE issue_id = ? AND label = ?", issueId, label);
+        _db.Execute("DELETE FROM labels WHERE project = ? AND issue_id = ? AND label = ?",
+            _project, issueId, label);
 
     public void SetLabels(string issueId, List<string> labels)
     {
-        _db.Execute("DELETE FROM labels WHERE issue_id = ?", issueId);
+        _db.Execute("DELETE FROM labels WHERE project = ? AND issue_id = ?", _project, issueId);
         foreach (var label in labels.Distinct(StringComparer.Ordinal))
         {
-            _db.Execute("INSERT OR IGNORE INTO labels(issue_id, label) VALUES(?, ?)", issueId, label);
+            _db.Execute("INSERT OR IGNORE INTO labels(project, issue_id, label) VALUES(?, ?, ?)",
+                _project, issueId, label);
         }
     }
 
     public List<string> AllLabels() =>
-        _db.Query("SELECT DISTINCT label FROM labels ORDER BY label", [], r => r.Str("label"));
+        _db.Query("SELECT DISTINCT label FROM labels WHERE project = ? ORDER BY label",
+            [_project], r => r.Str("label"));
 
     // ----- comments ------------------------------------------------------
 
@@ -318,28 +411,33 @@ ON CONFLICT(issue_id, depends_on_id, type) DO UPDATE SET created_at = excluded.c
     {
         if (issueId is null)
         {
-            return _db.Query("SELECT id, issue_id, author, text, created_at FROM comments ORDER BY issue_id, created_at",
-                [], MapComment);
+            return _db.Query(
+                "SELECT id, issue_id, author, text, created_at FROM comments WHERE project = ? " +
+                "ORDER BY issue_id, created_at",
+                [_project], MapComment);
         }
         return _db.Query(
-            "SELECT id, issue_id, author, text, created_at FROM comments WHERE issue_id = ? ORDER BY created_at",
-            [issueId], MapComment);
+            "SELECT id, issue_id, author, text, created_at FROM comments WHERE project = ? AND issue_id = ? " +
+            "ORDER BY created_at",
+            [_project, issueId], MapComment);
     }
 
     public void InsertComment(Comment comment) =>
-        _db.Execute("INSERT INTO comments(id, issue_id, author, text, created_at) VALUES(?,?,?,?,?)",
-            comment.Id, comment.IssueId, comment.Author, comment.Text, comment.CreatedAt);
+        _db.Execute("INSERT INTO comments(project, id, issue_id, author, text, created_at) VALUES(?,?,?,?,?,?)",
+            _project, comment.Id, comment.IssueId, comment.Author, comment.Text, comment.CreatedAt);
 
     // ----- events / history ----------------------------------------------
 
+    /// <summary>Sequence numbers stay unique across the whole file; each project reads its own stream.</summary>
     public long AppendEvent(BeadEvent evt) =>
-        _db.ExecuteInsert("INSERT INTO events(kind, issue_id, actor, payload, created_at) VALUES(?,?,?,?,?)",
-            evt.Kind, evt.IssueId, evt.Actor, evt.Payload, evt.CreatedAt);
+        _db.ExecuteInsert("INSERT INTO events(project, kind, issue_id, actor, payload, created_at) VALUES(?,?,?,?,?,?)",
+            _project, evt.Kind, evt.IssueId, evt.Actor, evt.Payload, evt.CreatedAt);
 
     public List<BeadEvent> QueryEvents(long sinceSeq, int limit)
     {
-        var sql = "SELECT seq, kind, issue_id, actor, payload, created_at FROM events WHERE seq > ? ORDER BY seq";
-        var args = new List<object?> { sinceSeq };
+        var sql = "SELECT seq, kind, issue_id, actor, payload, created_at FROM events " +
+                  "WHERE project = ? AND seq > ? ORDER BY seq";
+        var args = new List<object?> { _project, sinceSeq };
         if (limit > 0)
         {
             sql += " LIMIT ?";
@@ -357,16 +455,17 @@ ON CONFLICT(issue_id, depends_on_id, type) DO UPDATE SET created_at = excluded.c
     }
 
     public long EventHead() =>
-        _db.ScalarLong("SELECT COALESCE(MAX(seq), 0) + 1 FROM events") ?? 1;
+        _db.ScalarLong("SELECT COALESCE(MAX(seq), 0) + 1 FROM events WHERE project = ?", _project) ?? 1;
 
     public void AppendRevision(string issueId, string actor, string snapshotJson, string createdAt) =>
-        _db.Execute("INSERT INTO issue_history(issue_id, actor, snapshot, created_at) VALUES(?,?,?,?)",
-            issueId, actor, snapshotJson, createdAt);
+        _db.Execute("INSERT INTO issue_history(project, issue_id, actor, snapshot, created_at) VALUES(?,?,?,?,?)",
+            _project, issueId, actor, snapshotJson, createdAt);
 
     public List<IssueRevision> QueryRevisions(string issueId, int limit)
     {
-        var sql = "SELECT id, issue_id, actor, snapshot, created_at FROM issue_history WHERE issue_id = ? ORDER BY id DESC";
-        var args = new List<object?> { issueId };
+        var sql = "SELECT id, issue_id, actor, snapshot, created_at FROM issue_history " +
+                  "WHERE project = ? AND issue_id = ? ORDER BY id DESC";
+        var args = new List<object?> { _project, issueId };
         if (limit > 0)
         {
             sql += " LIMIT ?";
@@ -472,6 +571,10 @@ ON CONFLICT(issue_id, depends_on_id, type) DO UPDATE SET created_at = excluded.c
         var conditions = new List<string>();
         void Add(string condition) => conditions.Add(condition);
 
+        // Tenant scope first: every placeholder added below follows it, so it has to stay first.
+        Add("i.project = ?");
+        args.Add(_project);
+
         if (q.Ids is { Count: > 0 })
         {
             Add($"i.id IN ({Placeholders(q.Ids.Count)})");
@@ -502,23 +605,23 @@ ON CONFLICT(issue_id, depends_on_id, type) DO UPDATE SET created_at = excluded.c
 
         if (q.Labels is { Count: > 0 })
         {
-            Add($"(SELECT COUNT(DISTINCT l.label) FROM labels l WHERE l.issue_id = i.id AND l.label IN ({Placeholders(q.Labels.Count)})) = {q.Labels.Count}");
+            Add($"(SELECT COUNT(DISTINCT l.label) FROM labels l WHERE l.project = i.project AND l.issue_id = i.id AND l.label IN ({Placeholders(q.Labels.Count)})) = {q.Labels.Count}");
             foreach (var label in q.Labels) args.Add(label);
         }
 
         if (q.LabelAny is { Count: > 0 })
         {
-            Add($"EXISTS (SELECT 1 FROM labels l WHERE l.issue_id = i.id AND l.label IN ({Placeholders(q.LabelAny.Count)}))");
+            Add($"EXISTS (SELECT 1 FROM labels l WHERE l.project = i.project AND l.issue_id = i.id AND l.label IN ({Placeholders(q.LabelAny.Count)}))");
             foreach (var label in q.LabelAny) args.Add(label);
         }
 
         if (q.ExcludeLabels is { Count: > 0 })
         {
-            Add($"NOT EXISTS (SELECT 1 FROM labels l WHERE l.issue_id = i.id AND l.label IN ({Placeholders(q.ExcludeLabels.Count)}))");
+            Add($"NOT EXISTS (SELECT 1 FROM labels l WHERE l.project = i.project AND l.issue_id = i.id AND l.label IN ({Placeholders(q.ExcludeLabels.Count)}))");
             foreach (var label in q.ExcludeLabels) args.Add(label);
         }
 
-        if (q.NoLabels == true) Add("NOT EXISTS (SELECT 1 FROM labels l WHERE l.issue_id = i.id)");
+        if (q.NoLabels == true) Add("NOT EXISTS (SELECT 1 FROM labels l WHERE l.project = i.project AND l.issue_id = i.id)");
 
         if (!string.IsNullOrEmpty(q.Assignee))
         {
@@ -548,13 +651,13 @@ ON CONFLICT(issue_id, depends_on_id, type) DO UPDATE SET created_at = excluded.c
 
         if (!string.IsNullOrEmpty(q.Parent))
         {
-            Add("EXISTS (SELECT 1 FROM dependencies p WHERE p.issue_id = i.id AND p.type = 'parent-child' AND p.depends_on_id = ?)");
+            Add("EXISTS (SELECT 1 FROM dependencies p WHERE p.project = i.project AND p.issue_id = i.id AND p.type = 'parent-child' AND p.depends_on_id = ?)");
             args.Add(q.Parent);
         }
 
         if (q.NoParent == true)
         {
-            Add("NOT EXISTS (SELECT 1 FROM dependencies p WHERE p.issue_id = i.id AND p.type = 'parent-child')");
+            Add("NOT EXISTS (SELECT 1 FROM dependencies p WHERE p.project = i.project AND p.issue_id = i.id AND p.type = 'parent-child')");
         }
 
         if (!string.IsNullOrEmpty(q.TitleContains))
@@ -708,20 +811,26 @@ ON CONFLICT(issue_id, depends_on_id, type) DO UPDATE SET created_at = excluded.c
 
         foreach (var chunk in Chunk(issues.Select(i => i.Id).ToList(), 400))
         {
-            var args = chunk.Cast<object?>().ToArray();
+            var args = new List<object?> { _project };
+            args.AddRange(chunk);
             var placeholders = Placeholders(chunk.Count);
 
+            // Ordering by issue_id first matches the (project, issue_id, label) primary key: the IN list
+            // becomes a few index seeks instead of a scan of every label in the tenant. Labels of one
+            // issue stay alphabetical, which is what the caller appends.
             var labels = _db.Query(
-                $"SELECT issue_id, label FROM labels WHERE issue_id IN ({placeholders}) ORDER BY label",
-                args, r => (Id: r.Str("issue_id"), Label: r.Str("label")));
+                $"SELECT issue_id, label FROM labels WHERE project = ? AND issue_id IN ({placeholders}) " +
+                "ORDER BY issue_id, label",
+                args.ToArray(), r => (Id: r.Str("issue_id"), Label: r.Str("label")));
             foreach (var (id, label) in labels)
             {
                 if (byId.TryGetValue(id, out var issue)) issue.Labels.Add(label);
             }
 
             var deps = _db.Query(
-                $"SELECT issue_id, depends_on_id, type, created_at, created_by, metadata FROM dependencies WHERE issue_id IN ({placeholders})",
-                args, MapDependency);
+                $"SELECT issue_id, depends_on_id, type, created_at, created_by, metadata FROM dependencies " +
+                $"WHERE project = ? AND issue_id IN ({placeholders})",
+                args.ToArray(), MapDependency);
             foreach (var dep in deps)
             {
                 if (byId.TryGetValue(dep.IssueId, out var issue)) issue.Dependencies.Add(dep);
@@ -730,8 +839,9 @@ ON CONFLICT(issue_id, depends_on_id, type) DO UPDATE SET created_at = excluded.c
             if (includeComments)
             {
                 var comments = _db.Query(
-                    $"SELECT id, issue_id, author, text, created_at FROM comments WHERE issue_id IN ({placeholders}) ORDER BY created_at",
-                    args, MapComment);
+                    $"SELECT id, issue_id, author, text, created_at FROM comments " +
+                    $"WHERE project = ? AND issue_id IN ({placeholders}) ORDER BY issue_id, created_at",
+                    args.ToArray(), MapComment);
                 foreach (var comment in comments)
                 {
                     if (!byId.TryGetValue(comment.IssueId, out var issue)) continue;

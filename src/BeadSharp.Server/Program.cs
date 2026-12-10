@@ -1,4 +1,5 @@
 ﻿using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using BeadSharp.Core;
@@ -11,24 +12,40 @@ using BeadSharp.Core.Support;
 
 namespace BeadSharp.Server;
 
-/// <summary>One project = one SQLite database on this server.</summary>
+/// <summary>
+/// Every project of this server lives in one SQLite file (<c>&lt;root&gt;/bds.db</c>), separated by the
+/// <c>project</c> column of each table. A project still owns a <c>&lt;root&gt;/&lt;name&gt;/.bdsharp/</c>
+/// directory for its <c>config.yaml</c> and the <c>issues.jsonl</c> export, but no database of its own.
+/// </summary>
 public sealed class ProjectRegistry : IDisposable
 {
+    /// <summary>File name of the shared database under <c>--root</c>.</summary>
+    public const string SharedDatabaseFileName = "bds.db";
+
+    /// <summary>Project name to <c>.bdsharp</c> directory; empty when the project has no directory yet.</summary>
     private readonly Dictionary<string, string> _projects = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Projects attached to their own file with <c>--db name=path</c>.</summary>
+    private readonly Dictionary<string, string> _ownFiles = new(StringComparer.OrdinalIgnoreCase);
+
     private readonly Dictionary<string, IStore> _open = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _gate = new();
+    private bool _schemaReady;
 
-    public ProjectRegistry(string root, IEnumerable<string> extraDatabases, bool allowCreate = true)
+    public ProjectRegistry(string root, IEnumerable<string> extraDatabases, bool allowCreate = true,
+        string? databaseFile = null)
     {
         Root = Path.GetFullPath(root);
         AllowCreate = allowCreate;
+        DatabasePath = Path.GetFullPath(databaseFile ?? Path.Combine(Root, SharedDatabaseFileName));
 
         foreach (var spec in extraDatabases)
         {
             var eq = spec.IndexOf('=');
             if (eq <= 0) continue;
             var name = BeadsIds.SanitizeProject(spec[..eq]);
-            _projects[name] = Path.GetFullPath(spec[(eq + 1)..]);
+            _ownFiles[name] = Path.GetFullPath(spec[(eq + 1)..]);
+            _projects.TryAdd(name, "");
         }
 
         if (Directory.Exists(Root))
@@ -42,9 +59,18 @@ public sealed class ProjectRegistry : IDisposable
                 if (Directory.Exists(nested)) Register(Path.GetFileName(dir), nested);
             }
         }
+
+        DiscoverSharedDatabase();
+        ImportLegacyFiles();
     }
 
     public string Root { get; }
+
+    /// <summary>The single file holding every project's issues.</summary>
+    public string DatabasePath { get; }
+
+    /// <summary>Projects whose old per-project file was folded into the shared database on this start.</summary>
+    public List<string> ImportedProjects { get; } = new();
 
     /// <summary>When true, asking for an unknown project creates <c>&lt;root&gt;/&lt;project&gt;/.bdsharp</c>.</summary>
     public bool AllowCreate { get; }
@@ -53,11 +79,58 @@ public sealed class ProjectRegistry : IDisposable
     {
         var project = BeadsIds.SanitizeProject(name);
         if (_projects.ContainsKey(project)) return;
-        var workspace = Workspace.FromBeadsDir(beadsDir);
-        _projects[project] = workspace.DatabasePath;
+        _projects[project] = beadsDir;
     }
 
-    public IReadOnlyDictionary<string, string> Projects => _projects;
+    /// <summary>
+    /// Adds projects that only exist in the shared database, so a project survives deleting its
+    /// directory: the tenant rows are the source of truth, the directory only carries config/export.
+    /// </summary>
+    private void DiscoverSharedDatabase()
+    {
+        if (!File.Exists(DatabasePath)) return;
+        SqliteStore.Probe(DatabasePath);
+
+        using var db = new SqliteDatabase(DatabasePath, readOnly: true);
+        var hasMeta = (db.ScalarLong("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'") ?? 0) != 0;
+        if (!hasMeta) return;
+
+        foreach (var name in db.Query("SELECT DISTINCT project FROM meta WHERE project <> ''", [],
+                     r => r.Str("project")))
+        {
+            _projects.TryAdd(BeadsIds.SanitizeProject(name), "");
+        }
+    }
+
+    /// <summary>
+    /// Folds every project still holding a pre-shared-database file into <see cref="DatabasePath"/>.
+    /// Runs before the server accepts requests, so the first client already sees the imported issues.
+    /// </summary>
+    private void ImportLegacyFiles()
+    {
+        foreach (var pair in _projects.ToList())
+        {
+            if (string.IsNullOrEmpty(pair.Value) || _ownFiles.ContainsKey(pair.Key)) continue;
+            var legacy = Path.Combine(pair.Value, Workspace.DatabaseFileName);
+            if (LegacyImport.Import(legacy, DatabasePath, pair.Key)) ImportedProjects.Add(pair.Key);
+        }
+    }
+
+    public IReadOnlyDictionary<string, string> Projects
+    {
+        get
+        {
+            lock (_gate)
+            {
+                var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var name in _projects.Keys)
+                {
+                    result[name] = _ownFiles.TryGetValue(name, out var own) ? own : DatabasePath;
+                }
+                return result;
+            }
+        }
+    }
 
     public bool Exists(string? requested)
     {
@@ -67,7 +140,7 @@ public sealed class ProjectRegistry : IDisposable
                _projects.Keys.Any(k => k.Equals(name, StringComparison.OrdinalIgnoreCase));
     }
 
-    /// <summary>Resolves a project name, creating it on disk when the server allows that.</summary>
+    /// <summary>Resolves a project name, creating its tenant and directory when the server allows that.</summary>
     public string ResolveProject(string? requested)
     {
         if (string.IsNullOrWhiteSpace(requested))
@@ -97,16 +170,31 @@ public sealed class ProjectRegistry : IDisposable
         {
             if (_projects.ContainsKey(name)) return name;
 
-            var directory = Path.Combine(Root, name);
-            var workspace = Workspace.Create(directory, name);
+            _projects[name] = EnsureDirectory(name);
 
-            var store = new SqliteStore(workspace.DatabasePath);
-            store.EnsureSchema();
-            store.SetMeta("prefix", workspace.Prefix);
+            var store = OpenShared(name);
             _open[name] = store;
-            _projects[name] = workspace.DatabasePath;
+            store.SetMeta("prefix", Workspace.FromBeadsDir(_projects[name], DatabasePath).Prefix);
             return name;
         }
+    }
+
+    /// <summary>Creates the project's <c>.bdsharp</c> directory (config.yaml + issues.jsonl) on demand.</summary>
+    private string EnsureDirectory(string project)
+    {
+        var workspace = Workspace.Create(Path.Combine(Root, project), project);
+        return workspace.BeadsDir;
+    }
+
+    /// <summary>Opens the project's view of the shared database; the schema is set up once per file.</summary>
+    private SqliteStore OpenShared(string project)
+    {
+        var dir = _projects.TryGetValue(project, out var known) ? known : "";
+        var store = new SqliteStore(DatabasePath, project, string.IsNullOrEmpty(dir) ? null : dir);
+        if (_schemaReady) return store;
+        store.EnsureSchema();
+        _schemaReady = true;
+        return store;
     }
 
     public IStore GetStore(string project)
@@ -114,30 +202,39 @@ public sealed class ProjectRegistry : IDisposable
         lock (_gate)
         {
             if (_open.TryGetValue(project, out var existing)) return existing;
-            if (!_projects.TryGetValue(project, out var path))
+            if (!_projects.ContainsKey(project))
                 throw new BeadException($"unknown project '{project}'", 1, "no_project");
 
-            var store = new SqliteStore(path);
-            store.EnsureSchema();
+            if (_ownFiles.TryGetValue(project, out var own))
+            {
+                var legacy = new SqliteStore(own);
+                legacy.EnsureSchema();
+                _open[project] = legacy;
+                return legacy;
+            }
+
+            var store = OpenShared(project);
             _open[project] = store;
             return store;
         }
     }
 
-    /// <summary>Workspace (config.yaml + metadata) that owns the project database.</summary>
+    /// <summary>Workspace (config.yaml + metadata) that belongs to the project.</summary>
     public Workspace GetWorkspace(string project)
     {
-        string path;
         lock (_gate)
         {
-            if (!_projects.TryGetValue(project, out path!))
+            if (!_projects.TryGetValue(project, out var dir))
                 throw new BeadException($"unknown project '{project}'", 1, "no_project");
-        }
 
-        var beadsDir = Path.GetDirectoryName(path);
-        if (string.IsNullOrEmpty(beadsDir))
-            throw new BeadException($"project '{project}' has no workspace directory", 1, "no_project");
-        return Workspace.FromBeadsDir(beadsDir);
+            if (string.IsNullOrEmpty(dir))
+            {
+                dir = EnsureDirectory(project);
+                _projects[project] = dir;
+            }
+
+            return Workspace.FromBeadsDir(dir, _ownFiles.TryGetValue(project, out var own) ? own : DatabasePath);
+        }
     }
 
     public void Dispose()
@@ -153,13 +250,27 @@ public sealed class ProjectRegistry : IDisposable
 /// <summary>HTTP Basic / service-token authentication shared by every endpoint.</summary>
 public sealed class ServerAuthorizer
 {
+    /// <summary>
+    /// How long a Basic credential that already passed PBKDF2 is trusted. Verifying costs ~30ms
+    /// (210k iterations) and a single CLI command sends a handful of requests, so re-verifying each
+    /// one made even a five-issue project feel slow.
+    /// </summary>
+    private static readonly TimeSpan CredentialLifetime = TimeSpan.FromMinutes(5);
+
+    /// <summary>Bound on remembered credentials, so random passwords cannot grow the dictionary.</summary>
+    private const int CredentialLimit = 512;
+
     private readonly UserStore _users;
+    private readonly Dictionary<string, (string User, DateTimeOffset Expires)> _verified =
+        new(StringComparer.Ordinal);
+    private readonly Lock _verifiedGate = new();
 
     public ServerAuthorizer(UserStore users, string? apiKey)
     {
         _users = users;
         ApiKey = string.IsNullOrWhiteSpace(apiKey) ? null : apiKey;
     }
+
 
     public string? ApiKey { get; }
 
@@ -204,10 +315,49 @@ public sealed class ServerAuthorizer
 
         var name = decoded[..colon];
         var password = decoded[(colon + 1)..];
+
+        // The cache key is a hash of the presented pair, so no clear password is held in memory and
+        // a wrong password simply misses the cache and pays the full verification once.
+        var key = CredentialKey(name, password);
+        if (TryCached(key, out var cached))
+        {
+            user = cached;
+            return true;
+        }
+
         if (_users.Verify(name, password) != AuthOutcome.Ok) return false;
 
+        Remember(key, name);
         user = name;
         return true;
+    }
+
+    private static string CredentialKey(string name, string password) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(name + "\0" + password)));
+
+    private bool TryCached(string key, out string user)
+    {
+        var now = DateTimeOffset.UtcNow;
+        lock (_verifiedGate)
+        {
+            if (_verified.TryGetValue(key, out var entry) && entry.Expires > now)
+            {
+                user = entry.User;
+                return true;
+            }
+            _verified.Remove(key);
+        }
+        user = "";
+        return false;
+    }
+
+    private void Remember(string key, string user)
+    {
+        lock (_verifiedGate)
+        {
+            if (_verified.Count >= CredentialLimit) _verified.Clear();
+            _verified[key] = (user, DateTimeOffset.UtcNow + CredentialLifetime);
+        }
     }
 
     /// <summary>Header credentials first (CLI), then the web-UI session cookie.</summary>
@@ -271,7 +421,7 @@ public static class Program
         });
 
         var app = builder.Build();
-        var registry = new ProjectRegistry(options.Root, options.Databases, options.AllowCreate);
+        var registry = new ProjectRegistry(options.Root, options.Databases, options.AllowCreate, options.DatabaseFile);
         var authorizer = new ServerAuthorizer(users, options.ApiKey ?? Environment.GetEnvironmentVariable("BEADS_API_KEY"));
         var sessions = new SessionTokens();
 
@@ -399,6 +549,7 @@ public static class Program
 
         Console.WriteLine($"bds-server {BeadVersion.SemVer} listening on {options.Url}");
         Console.WriteLine($"  root:  {registry.Root}");
+        Console.WriteLine($"  db:    {registry.DatabasePath}");
         Console.WriteLine($"  users: {users.Count} ({users.Path})");
         Console.WriteLine($"  ui:    {options.DisplayUrl}{WebUi.Route}");
         if (options.ListensOnAllInterfaces)
@@ -413,6 +564,11 @@ public static class Program
         foreach (var project in registry.Projects)
         {
             Console.WriteLine($"  project: {project.Key} -> {project.Value}");
+        }
+        if (registry.ImportedProjects.Count > 0)
+        {
+            Console.WriteLine($"  imported into {Path.GetFileName(registry.DatabasePath)}: " +
+                              string.Join(", ", registry.ImportedProjects));
         }
         Console.WriteLine(registry.AllowCreate
             ? "  projects: created on demand under --root"
@@ -432,6 +588,10 @@ public sealed class ServerOptions
     public bool Help { get; private set; }
     public bool AllowCreate { get; private set; } = true;
     public string UsersFile { get; private set; } = "";
+
+    /// <summary>Overrides the shared database file (default <c>&lt;root&gt;/bds.db</c>).</summary>
+    public string? DatabaseFile { get; private set; }
+
     public List<string> Databases { get; } = new();
     public List<(string User, string Password, List<string> Projects)> NewUsers { get; } = new();
     public List<string> RemovedUsers { get; } = new();
@@ -485,7 +645,8 @@ Flags:
       --port <port>        Port to bind (default 8787)
       --host <host>        Host to bind: 127.0.0.1 (default), 0.0.0.0 or * for every interface
       --url <url>          Full listen URL (overrides --host/--port), e.g. http://*:8787
-      --db <name=path>     Register an explicit project database (repeatable)
+      --db-file <path>     Shared database for every project (default <root>/bds.db)
+      --db <name=path>     Keep one project in its own database file (repeatable)
       --user <name:pass>   Create or reset an account; add ':p1,p2' to limit its projects
       --remove-user <name> Delete an account
       --users-file <path>  Credentials file (default <root>/users.json)
@@ -539,6 +700,9 @@ Endpoints:
                     break;
                 case "--db":
                     options.Databases.Add(Next());
+                    break;
+                case "--db-file":
+                    options.DatabaseFile = Path.GetFullPath(Next());
                     break;
                 case "--api-key":
                     options.ApiKey = Next();

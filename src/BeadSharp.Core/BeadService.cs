@@ -19,7 +19,8 @@ public static class StoreFactory
                 workspace.UserName, workspace.Password);
         }
 
-        SqliteStore.Probe(workspace.DatabasePath);
+        // EnsureSchema probes the file through the connection it already has, so opening a second
+        // one here (as a separate Probe call) only cost a file open per command.
         var store = new SqliteStore(workspace.DatabasePath);
         store.EnsureSchema();
         return store;
@@ -37,19 +38,6 @@ public sealed class BeadService
         _store = store;
         _workspace = workspace;
         Actor = actor;
-
-        var prefix = store.GetMeta("prefix");
-        if (string.IsNullOrWhiteSpace(prefix))
-        {
-            prefix = workspace.Prefix;
-            store.SetMeta("prefix", prefix);
-        }
-        Prefix = prefix!;
-
-        if (string.IsNullOrWhiteSpace(store.GetMeta("created_at")))
-        {
-            store.SetMeta("created_at", BeadTime.NowString());
-        }
     }
 
     public IStore Store => _store;
@@ -58,7 +46,39 @@ public sealed class BeadService
 
     public string Actor { get; }
 
-    public string Prefix { get; set; }
+    /// <summary>
+    /// Resolved on first use rather than in the constructor: over HTTP every constructor read was a
+    /// round trip (and a 210k-iteration password check on the server), so `bds list` used to pay for
+    /// metadata it never looked at.
+    /// </summary>
+    public string Prefix
+    {
+        get => _prefix ??= ResolvePrefix();
+        set => _prefix = value;
+    }
+
+    private string? _prefix;
+
+    private string ResolvePrefix()
+    {
+        var prefix = _store.GetMeta("prefix");
+        if (string.IsNullOrWhiteSpace(prefix))
+        {
+            prefix = _workspace.Prefix;
+            _store.SetMeta("prefix", prefix!);
+        }
+        return prefix!;
+    }
+
+    /// <summary>Writes the <c>created_at</c> marker bd keeps on the workspace, once, on first write.</summary>
+    private void EnsureFileMetadata()
+    {
+        if (_fileMetadata) return;
+        _fileMetadata = true;
+        if (string.IsNullOrWhiteSpace(_store.GetMeta("created_at"))) _store.SetMeta("created_at", BeadTime.NowString());
+    }
+
+    private bool _fileMetadata;
 
     private static string Now => BeadTime.NowString();
 
@@ -74,6 +94,7 @@ public sealed class BeadService
         if (title.Length == 0) throw new BeadException("title is required", 2, "invalid");
         if (req.Priority is { } p && (p < 0 || p > 4)) throw new BeadException("priority must be between 0 and 4", 2, "invalid");
 
+        EnsureFileMetadata();
         var now = Now;
         var status = Statuses.Normalize(req.Status);
         var type = IssueTypes.Normalize(req.Type);

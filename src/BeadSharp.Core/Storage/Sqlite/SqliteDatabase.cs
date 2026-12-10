@@ -178,13 +178,24 @@ public sealed class SqliteDatabase : IDisposable
             throw new SqliteException(rc, $"cannot open database {_path}");
         }
         _db = db;
-        Exec("PRAGMA busy_timeout=5000");
-        if (!readOnly)
+        try
         {
-            Exec("PRAGMA journal_mode=WAL");
-            Exec("PRAGMA synchronous=NORMAL");
+            Exec("PRAGMA busy_timeout=5000");
+            if (!readOnly)
+            {
+                Exec("PRAGMA journal_mode=WAL");
+                Exec("PRAGMA synchronous=NORMAL");
+            }
+            Exec("PRAGMA foreign_keys=OFF");
         }
-        Exec("PRAGMA foreign_keys=OFF");
+        catch
+        {
+            // Setting a pragma is the first read of the file, so a non-SQLite file fails here. Close
+            // the handle we just opened instead of leaking it to the finalizer.
+            Sqlite3.Close(_db);
+            _db = IntPtr.Zero;
+            throw;
+        }
     }
 
     public string Path => _path;
